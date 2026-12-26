@@ -70,6 +70,7 @@ object Merge {
 
         val unbound = a.unbound || b.unbound
         val unboundAt = maxOf(a.unboundAt, b.unboundAt)
+        val leftUsers = (a.leftUsers + b.leftUsers).filter { it.isNotEmpty() }.distinct()
 
         return SharedState(
             meta = meta,
@@ -86,7 +87,8 @@ object Merge {
             quickPrefs = quickPrefs,
             tombstones = tombMap.entries.map { Tombstone(it.key, it.value) }.sortedBy { it.updatedAt }.takeLast(400),
             unbound = unbound,
-            unboundAt = unboundAt
+            unboundAt = unboundAt,
+            leftUsers = leftUsers
         )
     }
 

@@ -66,6 +66,21 @@
   const INV_ALPH = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
   function genInviteCode() { let s = ''; const r = rand(8); for (let i = 0; i < 8; i++) s += INV_ALPH[r[i] % INV_ALPH.length]; return s.slice(0, 4) + '-' + s.slice(4); }
   const normalizeCode = raw => (raw || '').toUpperCase().split('').filter(ch => INV_ALPH.includes(ch)).join('');
+  /** 从各种粘贴内容里提取 8 位邀请码（纯码 / 邀请链接 ?invite= / ?code= / 分享文案） */
+  function extractCode(raw) {
+    const s = String(raw == null ? '' : raw).trim();
+    if (!s) return '';
+    const low = s.toLowerCase();
+    let marked = null;
+    const i = low.indexOf('invite=');
+    const j = low.indexOf('code=');
+    if (i >= 0) marked = s.slice(i + 7);
+    else if (j >= 0) marked = s.slice(j + 5);
+    if (marked != null) marked = marked.split('&')[0].split('#')[0];
+    const m = /([2-9A-HJ-NP-Z]{4})[\s-]?([2-9A-HJ-NP-Z]{4})/.exec((marked != null ? marked : s).toUpperCase());
+    if (m) return m[1] + m[2];
+    return normalizeCode(marked != null ? marked : s);
+  }
   const formatCode = raw => { const n = normalizeCode(raw); return n.length > 4 ? n.slice(0, 4) + '-' + n.slice(4, 8) : n; };
   const inviteTopic = async code => 'os/v1/i/' + (await sha256Hex('os-invite-v1|' + normalizeCode(code))).slice(0, 28);
   const inviteRespTopic = (inv, toUser) => inv + '/r/' + toUser;
@@ -209,7 +224,7 @@
     return {
       meta: { spaceName: '我们的星河小屋', togetherSince: '', metSince: '', nextMeet: '', coverPhotoId: '', updatedAt: 0 },
       profiles: {}, anniversaries: [], messages: [], photos: [], places: [], events: [], checkins: [], locations: {},
-      filmRoom: defaultRoom(), filmHistory: [], quickPrefs: {}, tombstones: [], unbound: false, unboundAt: 0
+      filmRoom: defaultRoom(), filmHistory: [], quickPrefs: {}, tombstones: [], unbound: false, unboundAt: 0, leftUsers: []
     };
   }
   function mergeLww(a, b, prefix, tombs, takeN, sortKey) {
@@ -248,6 +263,7 @@
     out.tombstones = Object.keys(tombs).map(k => ({ key: k, updatedAt: tombs[k] })).sort((x, y) => x.updatedAt - y.updatedAt).slice(-400);
     out.unbound = !!(a.unbound || b.unbound);
     out.unboundAt = Math.max(a.unboundAt || 0, b.unboundAt || 0);
+    out.leftUsers = Array.from(new Set([].concat(a.leftUsers || [], b.leftUsers || []).filter(function (x) { return !!x; })));
     return out;
   }
 
@@ -317,7 +333,7 @@
 
   globalThis.OSCore = {
     rand, bytesToB64u, b64uToBytes, bytesToHex, concat, u16, u32, readU16, sha256, sha256Hex, utf8, fromUtf8,
-    aesEnc, aesDec, genEcKey, ecdh, hkdf, genInviteCode, normalizeCode, formatCode, inviteTopic, inviteRespTopic,
+    aesEnc, aesDec, genEcKey, ecdh, hkdf, genInviteCode, normalizeCode, extractCode, formatCode, inviteTopic, inviteRespTopic,
     genUserId, genSpaceId, genSpaceKey, genId, topics, Mqtt, defaultState, defaultRoom, merge,
     pad2, todayStr, parseDate, daysSince, daysUntil, nextAnniversary, haversineKm,
     tzId, tzOffsetMin, timeInZone, dateInZone, hourInZone, offsetLabel, fmtDateTime, relTime, AVATAR_EMOJI, STATUS, statusOf

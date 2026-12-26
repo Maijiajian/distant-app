@@ -247,7 +247,7 @@ fun CreateSpaceScreen(repo: SpaceRepository, onBack: () -> Unit, onCreated: () -
 }
 
 @Composable
-fun InviteScreen(repo: SpaceRepository, onEnterAnyway: () -> Unit) {
+fun InviteScreen(repo: SpaceRepository, onEnterAnyway: () -> Unit, onJoinOther: () -> Unit = {}) {
     val c = LocalCute.current
     val tick by repo.inviteTick.collectAsState()
     val code = repo.store.inviteCode
@@ -348,6 +348,8 @@ fun InviteScreen(repo: SpaceRepository, onEnterAnyway: () -> Unit) {
             }
             Spacer(Modifier.height(14.dp))
             CuteButton("先进入空间逛逛 →", { onEnterAnyway() }, icon = "🚪", gradient = false, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(10.dp))
+            CuteButton("我有 TA 的邀请码，去加入 TA 的空间", { onJoinOther() }, icon = "🔑", gradient = false, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(20.dp))
         }
     }
@@ -386,8 +388,7 @@ fun JoinScreen(repo: SpaceRepository, initialCode: String = "", onBack: () -> Un
     val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
         val contents = result.contents
         if (!contents.isNullOrEmpty()) {
-            val code = if (contents.contains("code=")) contents.substringAfter("code=").substringBefore("&") else contents
-            raw = Crypto.normalizeInviteCode(code).take(8)
+            raw = Crypto.extractInviteCode(contents).take(8)
         }
     }
 
@@ -416,7 +417,7 @@ fun JoinScreen(repo: SpaceRepository, initialCode: String = "", onBack: () -> Un
                             Text("小提示 🌙", color = c.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                "请让 TA 打开 OurSpace 并停留在「邀请码」页面，\nTA 会看到你的申请并点「同意绑定」。\n我们每 5 秒会自动重发申请，不用重复点击～",
+                                "请让 TA 打开 OurSpace 并停留在「邀请码」页面，\nTA 会看到你的申请并点「同意绑定」。\n我们每 5 秒会自动重发申请，不用重复点击～\n\n等了一分钟还没反应？可能 TA 没打开 App，\n或者邀请码已过期 / 已经绑定了别人 ——\n让 TA 点「换一个邀请码」再把新的发给你。",
                                 color = c.sub, fontSize = 13.sp, lineHeight = 20.sp
                             )
                         }
@@ -432,7 +433,7 @@ fun JoinScreen(repo: SpaceRepository, initialCode: String = "", onBack: () -> Un
                             Spacer(Modifier.height(12.dp))
                             CuteTextField(
                                 value = Crypto.formatInviteCode(raw),
-                                onValueChange = { raw = Crypto.normalizeInviteCode(it).take(8); error = "" },
+                                onValueChange = { raw = Crypto.extractInviteCode(it).take(8); error = "" },
                                 placeholder = "XXXX-XXXX",
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -450,8 +451,7 @@ fun JoinScreen(repo: SpaceRepository, initialCode: String = "", onBack: () -> Un
                                 CuteButton("粘贴", {
                                     val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     val text = cm.primaryClip?.getItemAt(0)?.text?.toString() ?: ""
-                                    val code = if (text.contains("code=")) text.substringAfter("code=").substringBefore("&") else text
-                                    raw = Crypto.normalizeInviteCode(code).take(8)
+                                    raw = Crypto.extractInviteCode(text).take(8)
                                 }, icon = "📋", gradient = false, small = true, modifier = Modifier.weight(1f))
                             }
                         }

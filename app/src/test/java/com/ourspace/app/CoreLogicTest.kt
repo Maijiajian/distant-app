@@ -74,6 +74,23 @@ class CoreLogicTest {
         assertNotEquals(Topics.invite(code), Topics.invite(Crypto.genInviteCode()))
     }
 
+    @Test
+    fun extractInviteCodeFromLinkAndShareText() {
+        val code = "ABCD-EFGH"
+        val norm = "ABCDEFGH"
+        // 纯邀请码 / 小写 / 无横杠
+        assertEquals(norm, Crypto.extractInviteCode(code))
+        assertEquals(norm, Crypto.extractInviteCode("abcdefgh"))
+        // 网页邀请链接（?invite=）与 App 二维码链接（?code=）
+        assertEquals(norm, Crypto.extractInviteCode("https://maijiajian.github.io/distant-app/?invite=ABCD-EFGH"))
+        assertEquals(norm, Crypto.extractInviteCode("ourspace://invite?code=ABCDEFGH"))
+        // 微信式分享文案里夹带的邀请码
+        assertEquals(norm, Crypto.extractInviteCode("打开 App 选「我有邀请码」输入：ABCD-EFGH （24 小时内有效哦）"))
+        // 非法内容返回空/不足 8 位（不会被链接里的其他字母干扰）
+        assertEquals("", Crypto.extractInviteCode(""))
+        assertEquals(norm, Crypto.extractInviteCode("https://example.com/x?invite=abcd efgh"))
+    }
+
     // ---------------- 状态合并（CRDT） ----------------
 
     private fun base() = SharedState(

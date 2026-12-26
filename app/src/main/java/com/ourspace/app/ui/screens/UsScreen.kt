@@ -72,7 +72,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 @Composable
-fun UsScreen(repo: SpaceRepository, onOpenChat: () -> Unit, onOpenInvite: () -> Unit) {
+fun UsScreen(repo: SpaceRepository, onOpenChat: () -> Unit, onOpenInvite: () -> Unit, onOpenJoin: () -> Unit = {}) {
     val c = LocalCute.current
     val ctx = LocalContext.current
     val state by repo.state.collectAsState()
@@ -436,16 +436,32 @@ fun UsScreen(repo: SpaceRepository, onOpenChat: () -> Unit, onOpenInvite: () -> 
                 }
             }
 
-            // ---- 解除绑定 ----
+            // ---- 情侣绑定 / 退出空间 ----
             if (partner != null) {
                 Spacer(Modifier.height(12.dp))
                 GlassCard(Modifier.fillMaxWidth()) {
                     Column {
                         SectionTitle("解除绑定", "⚠️")
                         Spacer(Modifier.height(6.dp))
-                        Text("解除后双方立即停止位置共享、关闭双人影院房间、撤销彼此的空间访问权限，并清除本机空间数据。重新绑定需要重新生成邀请码。", color = c.sub, fontSize = 11.sp, lineHeight = 17.sp)
+                        Text("解除后双方立即停止位置共享、关闭双人影院房间、撤销彼此的空间访问权限，并清除本机空间数据。想换到 TA 的空间：先解除绑定，再用 TA 的邀请码加入。", color = c.sub, fontSize = 11.sp, lineHeight = 17.sp)
                         Spacer(Modifier.height(8.dp))
                         CuteButton("解除绑定", { showUnbind1 = true }, icon = "💔", gradient = false, small = true)
+                    }
+                }
+            } else {
+                Spacer(Modifier.height(12.dp))
+                GlassCard(Modifier.fillMaxWidth()) {
+                    Column {
+                        SectionTitle("情侣绑定 · 还没和 TA 连上", "💌")
+                        Spacer(Modifier.height(6.dp))
+                        Text("现在这个空间只有你自己。\n① 把邀请码发给 TA，让 TA 加入你；\n② 或者你退出当前空间，用 TA 的邀请码加入 TA 的空间。", color = c.sub, fontSize = 11.sp, lineHeight = 17.sp)
+                        Spacer(Modifier.height(10.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CuteButton("邀请 TA 加入", { onOpenInvite() }, icon = "🎟️", small = true, modifier = Modifier.weight(1f))
+                            CuteButton("用 TA 的邀请码加入", { onOpenJoin() }, icon = "🔑", gradient = false, small = true, modifier = Modifier.weight(1f))
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        CuteButton("退出当前空间（换绑 / 重新开始）", { showUnbind1 = true }, icon = "🚪", gradient = false, small = true, modifier = Modifier.fillMaxWidth())
                     }
                 }
             }
@@ -558,8 +574,12 @@ fun UsScreen(repo: SpaceRepository, onOpenChat: () -> Unit, onOpenInvite: () -> 
     }
     if (showUnbind1) {
         CuteDialog(
-            title = "解除绑定？", emoji = "💔",
-            text = "解除绑定后：\n· 双方立即停止位置共享\n· 双人影院房间会被关闭\n· 彼此无法再访问共同空间数据\n· 本机的照片、留言等空间数据会被清除\n· 重新绑定需要重新生成邀请码",
+            title = if (partner != null) "解除绑定？" else "退出当前空间？", emoji = if (partner != null) "💔" else "🚪",
+            text = if (partner != null) {
+                "解除绑定后：\n· 双方立即停止位置共享\n· 双人影院房间会被关闭\n· 彼此无法再访问共同空间数据\n· 本机的照片、留言等空间数据会被清除\n· 重新绑定需要重新生成邀请码"
+            } else {
+                "退出后：\n· 这个只有你自己的空间会被解散\n· 本机的照片、留言、纪念日等会清除（可先「导出数据」备份）\n· 之后就能用 TA 的邀请码加入 TA 的空间，或重新建一个"
+            },
             confirmText = "我了解，继续", dismissText = "再想想",
             onConfirm = { showUnbind1 = false; showUnbind2 = true },
             onDismiss = { showUnbind1 = false }
@@ -568,11 +588,11 @@ fun UsScreen(repo: SpaceRepository, onOpenChat: () -> Unit, onOpenInvite: () -> 
     if (showUnbind2) {
         CuteDialog(
             title = "最后确认一次", emoji = "🥺",
-            text = "确定要解除和 TA 的绑定吗？建议先点「导出数据」保存共同回忆。",
-            confirmText = "确认解除", dismissText = "不要解除",
+            text = if (partner != null) "确定要解除和 TA 的绑定吗？建议先点「导出数据」保存共同回忆。" else "确定退出当前空间吗？退出后可以立即去加入 TA 的空间。",
+            confirmText = if (partner != null) "确认解除" else "确认退出", dismissText = "不要",
             onConfirm = {
                 showUnbind2 = false
-                repo.unbindByMe()
+                repo.leaveSpace()
             },
             onDismiss = { showUnbind2 = false }
         )

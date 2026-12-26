@@ -201,7 +201,9 @@ data class SharedState(
     val quickPrefs: Map<String, QuickPref> = emptyMap(),
     val tombstones: List<Tombstone> = emptyList(),
     val unbound: Boolean = false,
-    val unboundAt: Long = 0
+    val unboundAt: Long = 0,
+    /** 已经退出这个空间的成员（两人都退出后空间自动消失：清掉中转节点上的保留消息） */
+    val leftUsers: List<String> = emptyList()
 )
 
 @Serializable

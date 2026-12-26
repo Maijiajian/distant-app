@@ -46,7 +46,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
-fun MainScaffold(repo: SpaceRepository, onOpenChat: () -> Unit, onOpenInvite: () -> Unit) {
+fun MainScaffold(repo: SpaceRepository, onOpenChat: () -> Unit, onOpenInvite: () -> Unit, onOpenJoin: () -> Unit = {}) {
     val c = LocalCute.current
     var tab by remember { mutableStateOf(0) }
     var inCinemaRoom by remember { mutableStateOf(false) }
@@ -98,7 +98,7 @@ fun MainScaffold(repo: SpaceRepository, onOpenChat: () -> Unit, onOpenInvite: ()
                 }
             }
             3 -> MemoriesScreen(repo)
-            else -> UsScreen(repo, onOpenChat = onOpenChat, onOpenInvite = onOpenInvite)
+            else -> UsScreen(repo, onOpenChat = onOpenChat, onOpenInvite = onOpenInvite, onOpenJoin = onOpenJoin)
         }
 
         HeartsOverlay(trigger = pokeTrigger, modifier = Modifier.fillMaxSize())

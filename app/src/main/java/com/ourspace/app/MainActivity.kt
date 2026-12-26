@@ -114,6 +114,8 @@ fun OurSpaceApp(repo: SpaceRepository, initialCode: String, onConsumed: () -> Un
         var infoMsg by remember { mutableStateOf("") }
         var showChat by remember { mutableStateOf(false) }
         var joinCode by remember { mutableStateOf("") }
+        var showJoinByMe by remember { mutableStateOf(false) }
+        var joinAfterLeave by remember { mutableStateOf(false) }
         var movieInviteTitle by remember { mutableStateOf<String?>(null) }
 
         // 对方开始了电影：邀请弹窗
@@ -133,6 +135,8 @@ fun OurSpaceApp(repo: SpaceRepository, initialCode: String, onConsumed: () -> Un
                     ev == "bound" -> {
                         showSuccess = true
                         enteredAnyway = false
+                        showJoinByMe = false
+                        joinAfterLeave = false
                         repo.store.enteredAnyway = false
                     }
                     ev.startsWith("unbound:") -> {
@@ -140,7 +144,10 @@ fun OurSpaceApp(repo: SpaceRepository, initialCode: String, onConsumed: () -> Un
                         enteredAnyway = false
                         repo.store.enteredAnyway = false
                         showChat = false
-                        onboard = "welcome"
+                        showJoinByMe = false
+                        // 从「我有 TA 的邀请码」进来：退出旧空间后直接跳到输入邀请码页
+                        onboard = if (joinAfterLeave) "join" else "welcome"
+                        joinAfterLeave = false
                         infoMsg = ev.removePrefix("unbound:")
                     }
                 }
@@ -166,19 +173,37 @@ fun OurSpaceApp(repo: SpaceRepository, initialCode: String, onConsumed: () -> Un
                         joinCode = ""
                         onboard = "welcome"
                     })
-                    "invite" -> InviteScreen(repo, onEnterAnyway = enterAnyway)
+                    "invite" -> InviteScreen(
+                        repo, onEnterAnyway = enterAnyway,
+                        onJoinOther = {
+                            joinAfterLeave = true
+                            repo.leaveSpace()
+                        }
+                    )
                     else -> WelcomeScreen(
                         repo, infoMsg,
                         onCreate = { onboard = "create" },
                         onJoin = { onboard = "join" }
                     )
                 }
-                partnerId == null && !enteredAnyway -> InviteScreen(repo, onEnterAnyway = enterAnyway)
+                showJoinByMe -> JoinScreen(repo, "", onBack = { showJoinByMe = false })
+                partnerId == null && !enteredAnyway -> InviteScreen(
+                    repo, onEnterAnyway = enterAnyway,
+                    onJoinOther = {
+                        joinAfterLeave = true
+                        repo.leaveSpace()
+                    }
+                )
                 showChat -> ChatScreen(repo, onBack = { showChat = false })
-                else -> MainScaffold(repo, onOpenChat = { showChat = true }, onOpenInvite = {
-                    enteredAnyway = false
-                    repo.store.enteredAnyway = false
-                })
+                else -> MainScaffold(
+                    repo,
+                    onOpenChat = { showChat = true },
+                    onOpenInvite = {
+                        enteredAnyway = false
+                        repo.store.enteredAnyway = false
+                    },
+                    onOpenJoin = { showJoinByMe = true }
+                )
             }
         }
 

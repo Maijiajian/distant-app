@@ -368,7 +368,20 @@ class SpaceRepository(app: Application) {
 
     suspend fun onRemoteState(remote: SharedState) {
         if (remote.unbound && remote.unboundAt > 0 && store.partnerId != null) {
-            cleanupLocalSpace("TA 解除了绑定")
+            // 对方已经退出 → 我也退出，两人都退出后空间自动消失：清掉中转节点上的保留消息
+            val sid = store.spaceId
+            val pid = store.partnerId
+            val who = partnerProfile()?.nickname?.ifEmpty { "TA" } ?: "TA"
+            val now = System.currentTimeMillis()
+            _state.value = _state.value.copy(
+                unbound = true, unboundAt = now,
+                leftUsers = (remote.leftUsers + _state.value.leftUsers + myId).filter { it.isNotEmpty() }.distinct()
+            )
+            sync.publishStateNow()
+            delay(500)
+            if (sid != null) sync.wipeRetained(sid, listOf(myId, pid ?: ""))
+            delay(400)
+            cleanupLocalSpace("$who 退出了，你们俩都退出了，这个空间已自动消失 💫")
             return
         }
         val local = _state.value
@@ -975,7 +988,7 @@ class SpaceRepository(app: Application) {
     }
 
     fun joinWithCode(rawCode: String) {
-        val code = Crypto.normalizeInviteCode(rawCode)
+        val code = Crypto.extractInviteCode(rawCode)
         if (code.length != 8) {
             joinUi.value = JoinUi.Failed("邀请码格式不对哦，应为 8 位字母数字")
             return
@@ -997,7 +1010,9 @@ class SpaceRepository(app: Application) {
 
     suspend fun onJoinFailed(reason: String) {
         joinUi.value = JoinUi.Failed(reason)
-        if (reason.contains("拒绝") || reason.contains("失效") || reason.contains("满") || reason.contains("绑定")) {
+        if (reason.contains("拒绝") || reason.contains("失效") || reason.contains("过期") || reason.contains("撤销") ||
+            reason.contains("满") || reason.contains("绑定")
+        ) {
             sync.cancelJoin()
         }
     }
@@ -1052,6 +1067,14 @@ class SpaceRepository(app: Application) {
 
     suspend fun applyBoundSpace(bind: BindPayload) {
         val now = System.currentTimeMillis()
+        // 换绑到另一个空间时，先清掉旧空间的本地缓存，避免两边数据混在一起
+        if (store.spaceId != null && store.spaceId != bind.spaceId) {
+            blobsDir.listFiles()?.forEach { it.delete() }
+            videosDir.listFiles()?.forEach { it.delete() }
+            clearStreams(null)
+            pendingBlobsFlow.value = emptySet()
+            store.pendingBlobs = emptySet()
+        }
         store.spaceId = bind.spaceId
         store.spaceKeyB64 = bind.spaceKey
         store.partnerId = bind.inviter.userId
@@ -1085,10 +1108,42 @@ class SpaceRepository(app: Application) {
 
     fun unbindByMe() {
         scope.launch {
-            updateStateSuspend { it.copy(unbound = true, unboundAt = System.currentTimeMillis()) }
+            val sid = store.spaceId
+            val pid = store.partnerId
+            val partnerLeftAlready = _state.value.unbound || _state.value.leftUsers.any { it == pid }
+            val now = System.currentTimeMillis()
+            updateStateSuspend {
+                it.copy(unbound = true, unboundAt = now, leftUsers = (it.leftUsers + myId).filter { u -> u.isNotEmpty() }.distinct())
+            }
             sync.publishStateNow()
-            delay(600)
-            cleanupLocalSpace("已完成解绑，原空间数据已从本机清除")
+            delay(700)
+            if (partnerLeftAlready && sid != null) {
+                // 对方之前已经退出 → 现在两人都退了：让这个空间自动消失
+                sync.wipeRetained(sid, listOf(myId, pid ?: ""))
+                delay(400)
+                cleanupLocalSpace("你们俩都退出了，这个空间已经自动消失 💫")
+            } else {
+                if (sid != null) sync.clearMyPresence(sid, myId)
+                delay(300)
+                cleanupLocalSpace("已完成解绑，原空间数据已从本机清除")
+            }
+        }
+    }
+
+    /**
+     * 退出当前空间：
+     * - 已经和 TA 绑定 → 走解绑流程（会通知对方）
+     * - 只是自己创建、还没绑定另一半 → 直接退出并清掉中转节点上的旧数据
+     */
+    fun leaveSpace() {
+        if (store.partnerId != null) { unbindByMe(); return }
+        scope.launch {
+            val sid = store.spaceId
+            if (sid != null) {
+                sync.wipeRetained(sid, listOf(myId))
+                delay(400)
+            }
+            cleanupLocalSpace("已退出当前空间，现在可以加入 TA 的空间啦")
         }
     }
 

@@ -113,6 +113,27 @@ object Crypto {
     fun normalizeInviteCode(raw: String): String =
         raw.uppercase().filter { it in INVITE_ALPHABET }
 
+    private val INVITE_PAIR = Regex("([2-9A-HJ-NP-Z]{4})[\\s\\-]?([2-9A-HJ-NP-Z]{4})")
+
+    /**
+     * 从各种粘贴内容里提取 8 位邀请码：
+     * 支持纯邀请码、带横杠的邀请码、网页邀请链接（?invite=XXXX-XXXX / ?code=）、
+     * 分享文案里夹带的邀请码（如「输入：ABCD-EFGH（24 小时内有效）」）。
+     */
+    fun extractInviteCode(raw: String): String {
+        val s = raw.trim()
+        if (s.isEmpty()) return ""
+        val marked = when {
+            s.contains("invite=", ignoreCase = true) -> s.substringAfter("invite=", "").substringBefore('&').substringBefore('#')
+            s.contains("code=", ignoreCase = true) -> s.substringAfter("code=", "").substringBefore('&').substringBefore('#')
+            else -> null
+        }
+        val src = (marked ?: s).uppercase()
+        val m = INVITE_PAIR.find(src)
+        if (m != null) return m.groupValues[1] + m.groupValues[2]
+        return normalizeInviteCode(marked ?: s)
+    }
+
     fun formatInviteCode(raw: String): String {
         val n = normalizeInviteCode(raw)
         return if (n.length > 4 && n.length <= 8) n.substring(0, 4) + "-" + n.substring(4) else n

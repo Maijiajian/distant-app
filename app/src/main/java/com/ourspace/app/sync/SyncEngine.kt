@@ -47,6 +47,7 @@ class SyncEngine(private val repo: SpaceRepository) {
     @Volatile private var joinRequestBytes: ByteArray? = null
     @Volatile private var joinRequestTs: Long = 0
     private val recentlyApproved = HashMap<String, Pair<Long, ByteArray>>() // userId -> (ts, responseBytes)
+    @Volatile private var lastExpiredNoticeAt = 0L
     private val blobSentAt = ConcurrentHashMap<String, Long>()
     private val sendingNow = HashSet<String>()
 
@@ -224,7 +225,6 @@ class SyncEngine(private val repo: SpaceRepository) {
     }
 
     // ---------------- presence ----------------
-
     private fun buildPresencePayload(online: Boolean, ts: Long): ByteArray {
         val key = currentKey ?: return ByteArray(0)
         val profile = repo.state.value.profiles[repo.myId]
@@ -282,6 +282,34 @@ class SyncEngine(private val repo: SpaceRepository) {
         val enc = Crypto.encrypt(key, bytes, "state")
         client?.publish(Topics.state(sid), enc, retain = true)
         lastPublishAt = System.currentTimeMillis()
+    }
+
+    /**
+     * 让这个空间在中转节点上「消失」：把 state / 在线状态的保留消息清空（MQTT 约定：保留消息发空负载即删除）。
+     * 两人都退出空间后调用，旧数据和旧位置就不会再被任何人收到。
+     */
+    suspend fun wipeRetained(spaceId: String, userIds: List<String>) {
+        val c = client ?: return
+        if (spaceId.isEmpty() || !c.isConnected()) return
+        try {
+            c.publish(Topics.state(spaceId), ByteArray(0), retain = true)
+            for (u in userIds) {
+                if (u.isNotEmpty()) c.publish(Topics.presence(spaceId, u), ByteArray(0), retain = true)
+            }
+        } catch (e: Exception) {
+            elog("wipeRetained", e)
+        }
+    }
+
+    /** 只清掉我自己的在线保留状态（例如我先退出、对方还在用） */
+    suspend fun clearMyPresence(spaceId: String, userId: String) {
+        val c = client ?: return
+        if (spaceId.isEmpty() || userId.isEmpty() || !c.isConnected()) return
+        try {
+            c.publish(Topics.presence(spaceId, userId), ByteArray(0), retain = true)
+        } catch (e: Exception) {
+            elog("clearMyPresence", e)
+        }
     }
 
     private suspend fun handleRemoteState(enc: ByteArray) {
@@ -397,11 +425,26 @@ class SyncEngine(private val repo: SpaceRepository) {
                 if (cached != null && code != null && System.currentTimeMillis() - cached.first < 120_000) {
                     client?.publish(Topics.inviteResp(code, req.userId), cached.second)
                 }
+            } else {
+                // 告诉申请的人：这边已经和别人绑定啦（避免对方一直傻等）
+                val code0 = currentInviteCode ?: repo.store.inviteCode
+                if (code0 != null) publishJoinReject(code0, req.userId, "对方已经和别人绑定啦，没法再加入")
             }
             return
         }
         val code = currentInviteCode ?: return
-        if (System.currentTimeMillis() > repo.store.inviteExpiresAt) return
+        if (!repo.store.inviteActive) {
+            publishJoinReject(code, req.userId, "对方的邀请码已撤销，请让 TA 重新生成一个")
+            return
+        }
+        if (System.currentTimeMillis() > repo.store.inviteExpiresAt) {
+            publishJoinReject(code, req.userId, "邀请码已过期，请让 TA 点「换一个」再把新码发给你")
+            if (System.currentTimeMillis() - lastExpiredNoticeAt > 60_000) {
+                lastExpiredNoticeAt = System.currentTimeMillis()
+                repo.toasts.tryEmit("你的邀请码已过期，${req.nickname.ifEmpty { "TA" }} 想加入但进不来，点「换一个」再发一次吧")
+            }
+            return
+        }
         if (req.ts > System.currentTimeMillis() + 10 * 60_000) return
         repo.pendingRequest.value = req
         // 提醒界面
@@ -447,6 +490,15 @@ class SyncEngine(private val repo: SpaceRepository) {
         } catch (e: Exception) {
             elog("approveJoin", e)
             false
+        }
+    }
+
+    private fun publishJoinReject(code: String, toUser: String, reason: String) {
+        try {
+            val resp = JoinResponse(ok = false, reason = reason)
+            val bytes = AppJson.encodeToString(JoinResponse.serializer(), resp).toByteArray(Charsets.UTF_8)
+            client?.publish(Topics.inviteResp(code, toUser), bytes, retain = false)
+        } catch (_: Exception) {
         }
     }
 

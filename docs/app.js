@@ -61,7 +61,7 @@
     createDraft: { avatar: 'bunny' },
     placeDraft: null, lastPokeAt: 0,
     localVideo: null, vidAsm: {}, vidUrls: {}, vidRequested: {}, vidSent: {},
-    mapZoom: null, lastViewKey: ''
+    mapZoom: null, lastViewKey: '', pendingInvite: ''
   };
   if (!S.id.nickname) S.id.nickname = '';
   LS.set('os.id', S.id);
@@ -71,10 +71,12 @@
   }
   try {
     var q = new URLSearchParams(location.search);
-    var inv = q.get('invite');
+    var inv = q.get('invite') || q.get('code');
     if (inv) {
-      S.joinCodeDraft = C.formatCode(inv);
+      var code = C.extractCode(inv);
+      S.joinCodeDraft = C.formatCode(code);
       if (!S.space) S.view = 'join';
+      else if (!S.space.partnerId) S.pendingInvite = S.joinCodeDraft;
     }
   } catch (e) { }
 
@@ -280,7 +282,7 @@
     if (!plain) return;
     var remote;
     try { remote = JSON.parse(C.fromUtf8(plain)); } catch (e) { return; }
-    if (remote.unbound) { onUnboundByPartner(); return; }
+    if (remote.unbound) { await onUnboundByPartner(remote); return; }
     S.state = C.merge(S.state, remote);
     persistState();
     ensureBlobUrls();
@@ -583,8 +585,9 @@
   async function startJoin() {
     var raw = val('joinCodeInput') || S.joinCodeDraft || '';
     S.joinCodeDraft = raw;
-    var code8 = C.normalizeCode(raw);
-    if (code8.length !== 8) { toast('邀请码是 8 位字母数字，例如 ABCD-EFGH'); return; }
+    var code8 = C.extractCode(raw);
+    if (code8.length !== 8) { toast('邀请码是 8 位字母数字，例如 ABCD-EFGH（也可以直接粘贴 TA 发来的邀请链接）', 3200); return; }
+    S.joinCodeDraft = C.formatCode(code8);
     var jn = val('j-nick').trim();
     if (jn) S.id.nickname = jn;
     if (!S.id.nickname) S.id.nickname = '小星';
@@ -684,31 +687,77 @@
     } catch (e) { console.warn('handleJoinResponse', e); }
   }
 
-  function onUnboundByPartner() {
+  async function onUnboundByPartner(remote) {
     if (!S.space) return;
-    toast('💔 ' + nickOf(S.space.partnerId) + ' 解除了绑定', 4200);
+    var name = nickOf(S.space.partnerId);
+    // 对方已退出 → 我也退出：两人都退出，空间自动消失（清掉中转节点保留消息）
+    await wipeRetained();
+    await sleep(200);
     cleanupSpace();
+    toast('💔 ' + name + ' 退出了，你们俩都退出了，这个空间已自动消失 💫', 4200);
   }
   async function doUnbind() {
     if (!S.space) return;
-    mutateState(function (s) { return Object.assign({}, s, { unbound: true, unboundAt: Date.now() }); }, false);
+    if (!S.space.partnerId) { cleanupSpace(); toast('已退出当前空间'); return; }
+    var pid = S.space.partnerId;
+    var partnerLeftAlready = !!(S.state && (S.state.unbound || (S.state.leftUsers || []).indexOf(pid) >= 0));
+    mutateState(function (s) {
+      return Object.assign({}, s, {
+        unbound: true, unboundAt: Date.now(),
+        leftUsers: (s.leftUsers || []).concat([S.id.userId]).filter(function (x, i, arr) { return x && arr.indexOf(x) === i; })
+      });
+    }, false);
     persistState();
     await publishState();
-    await sleep(900);
-    cleanupSpace();
-    toast('已解除绑定');
+    await sleep(700);
+    if (partnerLeftAlready) {
+      await wipeRetained();
+      await sleep(200);
+      cleanupSpace();
+      toast('你们俩都退出了，这个空间已经自动消失 💫', 3600);
+    } else {
+      await clearMyPresence();
+      await sleep(200);
+      cleanupSpace();
+      toast('已解除绑定');
+    }
   }
-  function cleanupSpace() {
+  /** 清掉中转节点上的保留消息（state / 在线状态）：空间两人都退出后即彻底消失 */
+  async function wipeRetained() {
+    if (!S.space || !S.mqtt || !S.mqtt.connected) return;
+    try {
+      var sid = S.space.spaceId;
+      S.mqtt.publish(C.topics.state(sid), new Uint8Array(0), true);
+      var users = [S.id.userId].concat(S.space.partnerId ? [S.space.partnerId] : []);
+      users.forEach(function (u) { if (u) S.mqtt.publish(C.topics.presence(sid, u), new Uint8Array(0), true); });
+    } catch (e) { }
+  }
+  async function clearMyPresence() {
+    if (!S.space || !S.mqtt || !S.mqtt.connected) return;
+    try { S.mqtt.publish(C.topics.presence(S.space.spaceId, S.id.userId), new Uint8Array(0), true); } catch (e) { }
+  }
+  /** 退出当前空间（已绑定走解绑；只是自己的空间直接退出），可指定退出后去哪个页面 */
+  async function leaveSpace(nextView, nextCode) {
+    if (!S.space) return;
+    if (S.space.partnerId) { await doUnbind(); return; }
+    if (nextCode) S.joinCodeDraft = C.formatCode(nextCode);
+    await wipeRetained();
+    await sleep(200);
+    cleanupSpace(nextView || 'welcome');
+    toast('已退出当前空间');
+  }
+  function cleanupSpace(nextView) {
     var sid = S.space && S.space.spaceId;
     disconnectMqtt();
     if (sid) LS.del('os.state.' + sid);
     LS.del('os.pp');
     S.space = null; S.state = null;
+    LS.del('os.space');
     S.pendingBlobs = []; savePending();
     S.tab = 0; S.chatOpen = false; S.modal = null;
     S.partnerOnline = false; S.partnerPresence = null;
     S.appliedVersion = -1; S.prevRoom = null; S.cinemaFull = false; S.keepNode = null;
-    S.view = 'welcome';
+    S.view = nextView || 'welcome';
     render();
   }
 
@@ -1816,6 +1865,7 @@
     else body = usTabHtml();
     var banner = '';
     if (r && r.active && S.tab !== 2) banner = '<div class="banner" data-act="film-enter">🎬 《' + esc(r.title || '一起看') + '》正在播放，点我去影院</div>';
+    else if (S.pendingInvite && !S.space.partnerId) banner = '<div class="banner" data-act="use-pending-invite">🎟️ 收到 TA 的邀请码 ' + esc(S.pendingInvite) + '，点我去加入</div>';
     else if (S.tab !== 4 && !S.space.partnerId) banner = '<div class="banner" data-act="tab" data-arg="4">💌 还没绑定另一半，点我把邀请码发给 TA</div>';
     return topbarHtml() + body + banner + navHtml() + (S.modal ? modalHtml() : '');
   }
@@ -2232,6 +2282,12 @@
           '<button class="btn sm plain" data-act="reject" data-arg="' + esc(r.userId) + '">拒绝</button></div>';
       }).join('') + '</div>';
     }
+    if (!pid) {
+      h += '<div class="card"><div class="sec">💌 情侣绑定 · 还没和 TA 连上</div>' +
+        '<div class="muted">现在这个空间只有你自己。两种方式连上 TA：<br>① 把上面的邀请码发给 TA，让 TA 加入你；<br>② 或者你用 TA 的邀请码加入 TA 的空间（会退出当前空间）。</div>' +
+        '<div class="row wrap mt10"><button class="btn sm ghost" data-act="join-other">🔑 用 TA 的邀请码加入</button>' +
+        '<button class="btn sm plain" data-act="open-modal" data-arg="leave">🚪 退出当前空间</button></div></div>';
+    }
     h += '<div class="card"><div class="sec">🏠 我们的空间 <span class="grow"></span><button class="chip tap" data-act="open-modal" data-arg="meta">✏️ 编辑</button></div>' +
       '<div class="muted">' + esc(meta.spaceName || '我们的星河小屋') +
       '<br>在一起：' + esc(meta.togetherSince || '未设置') +
@@ -2243,7 +2299,7 @@
       '<div class="list-row" data-act="export-data"><span class="ic">📦</span><div class="grow">' +
       '<div style="font-weight:700;font-size:13px">导出数据</div><div class="small">把空间内容存成 JSON 文件备份</div></div><span class="small">›</span></div>' +
       (pid ? '<div class="list-row" data-act="open-modal" data-arg="unbind"><span class="ic">💔</span><div class="grow">' +
-        '<div style="font-weight:700;font-size:13px">解除绑定</div><div class="small">清空本机数据并离开这个空间</div></div><span class="small">›</span></div>' : '') +
+        '<div style="font-weight:700;font-size:13px">解除绑定</div><div class="small">清空本机数据并离开这个空间（想换到 TA 的空间：先解除绑定再用 TA 的邀请码加入）</div></div><span class="small">›</span></div>' : '') +
       '</div>';
     h += '<div class="card"><div class="sec">📱 关于网页版</div><div class="small">' +
       'OurSpace 网页版（PWA）· 与 Android App 数据互通<br>' +
@@ -2341,6 +2397,15 @@
         '<div class="muted">解除后这个空间会从本机清除，对方也会收到通知，照片与记录会一起消失（可先「导出数据」备份）。确定吗？</div>' +
         '<div class="row mt14"><button class="btn ghost" data-act="close-modal">再想想</button>' +
         '<button class="btn" data-act="unbind-confirm" style="background:linear-gradient(90deg,#FF6B8A,#C74B6B)">确定解绑</button></div>';
+    } else if (m.type === 'leave') {
+      var toJoin = m.next === 'join';
+      inner = '<h3>🚪 退出当前空间</h3>' +
+        '<div class="muted">这个空间只有你自己，退出后本机的照片、留言、纪念日等会清除（可先「导出数据」备份）。</div>' +
+        '<div class="muted mt6">' + (toJoin
+          ? (m.code ? ('退出后会直接带着邀请码 <b>' + esc(m.code) + '</b> 打开「加入 TA 的空间」页面。') : '退出后会打开「加入 TA 的空间」页面，输入 TA 的邀请码就行。')
+          : '退出后回到欢迎页，可以重新建一个空间或加入 TA 的空间。') + '</div>' +
+        '<div class="row mt14"><button class="btn ghost" data-act="close-modal">再想想</button>' +
+        '<button class="btn" data-act="leave-confirm" style="background:linear-gradient(90deg,#4DC0FF,#8B7BFF)">' + (toJoin ? '退出并去加入 TA' : '退出当前空间') + '</button></div>';
     }
     return '<div class="modal-mask" data-act="close-modal"><div class="modal">' + inner + '</div></div>';
   }
@@ -2428,6 +2493,16 @@
       case 'send-danmaku': sendDanmaku(); S.focusId = 'filmChatInput'; break;
       case 'export-data': exportData(); break;
       case 'unbind-confirm': doUnbind(); break;
+      case 'leave-confirm': {
+        var mnext = (S.modal && S.modal.next) || 'welcome';
+        var mcode = (S.modal && S.modal.code) || '';
+        S.modal = null;
+        S.pendingInvite = '';
+        leaveSpace(mnext, mcode);
+        break;
+      }
+      case 'join-other': S.modal = { type: 'leave', next: 'join' }; render(); break;
+      case 'use-pending-invite': S.modal = { type: 'leave', next: 'join', code: S.pendingInvite }; render(); break;
     }
   }
   document.addEventListener('click', function (e) {
