@@ -1654,9 +1654,14 @@
     S.lastViewKey = vk;
     $app.innerHTML = html;
     if (changed) {
+      // 只有切换页面/页签时才播放入场动效；播完立刻移除 class，避免后续数据刷新时元素反复重播导致按钮“跳位”
       $app.classList.remove('anim');
       void $app.offsetWidth;
       $app.classList.add('anim');
+      clearTimeout(S.animTimer);
+      S.animTimer = setTimeout(function () { $app.classList.remove('anim'); }, 900);
+    } else {
+      $app.classList.remove('anim');
     }
     afterRender();
   }

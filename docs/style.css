@@ -437,8 +437,9 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border: 0; bord
 .map-credit { position: absolute; left: 10px; bottom: 8px; z-index: 2; font-size: 10px; font-weight: 700; color: rgba(230, 240, 255, .82); background: rgba(10, 16, 46, .6); padding: 2px 8px; border-radius: 20px; border: 1px solid rgba(160, 185, 255, .2); }
 
 /* ---------------- 动效优化 ---------------- */
-/* 切页时内容依次浮入（只在切换页签/页面时触发，数据刷新不闪） */
-#app.anim > * { animation: cardIn .42s cubic-bezier(.2, 1.12, .3, 1) both; }
+/* 切页时内容依次浮入（只在切换页签/页面时触发，数据刷新不闪；
+   固定定位的导航 / 横幅 / 弹层不参与，避免 transform 覆盖 translateX(-50%) 造成“跑位”） */
+#app.anim > *:not(.nav):not(.banner):not(.modal-mask) { animation: cardIn .42s cubic-bezier(.2, 1.12, .3, 1) both; }
 #app.anim > *:nth-child(1) { animation-delay: .01s; }
 #app.anim > *:nth-child(2) { animation-delay: .05s; }
 #app.anim > *:nth-child(3) { animation-delay: .09s; }
@@ -454,12 +455,11 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border: 0; bord
   animation: shoot 11s ease-in-out infinite;
 }
 @keyframes shoot { 0%, 84% { opacity: 0; transform: translate(0, 0) rotate(20deg); } 86% { opacity: .95; } 100% { opacity: 0; transform: translate(66vw, 30vh) rotate(20deg); } }
-/* 水波点击反馈 */
-.card.click:active, .q:active, .q .ic { transition-duration: .12s; }
+/* 按压反馈（只做轻微反馈，不做会改变布局的位移） */
 .nav .it { transition: color .22s ease, background .25s ease; }
-.hero .days { animation: daysPop .5s cubic-bezier(.2, 1.5, .4, 1); }
-@keyframes daysPop { from { opacity: .3; transform: scale(.86); } to { opacity: 1; transform: none; } }
-.round-btn:active, .chip.tap:active { filter: brightness(1.15); }
+.round-btn:active, .chip.tap:active, .btn:active { filter: brightness(1.12); }
+/* 输入框获得焦点时不高亮跳动 */
+input, textarea, select { scroll-margin: 90px; }
 
 /* ---------------- 其他 ---------------- */
 .progress { height: 9px; border-radius: 50px; background: rgba(123, 216, 255, .16); overflow: hidden; }
