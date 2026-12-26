@@ -1,0 +1,2339 @@
+/*!
+ * OurSpace Web App (PWA) — 与 Android App 数据互通
+ * 所有内容在本地用 AES-256-GCM 端到端加密，公共 MQTT 节点只做中转。
+ */
+(function () {
+  'use strict';
+  var C = globalThis.OSCore;
+  var $app = document.getElementById('app');
+  var $toasts = document.getElementById('toasts');
+  var $hearts = document.getElementById('hearts');
+  var $ = function (id) { return document.getElementById(id); };
+  var val = function (id) { var el = $(id); return el ? el.value : ''; };
+  var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+  var esc = function (s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  };
+  var LS = {
+    get: function (k, d) { try { var v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set: function (k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { } },
+    del: function (k) { try { localStorage.removeItem(k); } catch (e) { } }
+  };
+
+  /* ============================================================
+   *  全局状态
+   * ============================================================ */
+  function freshId() {
+    var x = { userId: C.genUserId(), nickname: '', avatar: 'bunny', signature: '' };
+    LS.set('os.id', x);
+    return x;
+  }
+  var S = {
+    id: LS.get('os.id', null) || freshId(),
+    space: LS.get('os.space', null),
+    state: null,
+    view: 'welcome',
+    tab: 0,
+    chatOpen: false, chatDraft: '',
+    modal: null,
+    joinMsg: '',
+    city: localStorage.getItem('os.city') || '',
+    conn: false, connecting: false, mqtt: null, inviteTopic: '',
+    clockOffset: 0,
+    partnerPresence: LS.get('os.pp', null),
+    partnerOnline: false,
+    inviteRequests: [],
+    join: null, joinTimer: null,
+    approvedCache: {},
+    pendingBlobs: LS.get('os.pending', []),
+    blobProgress: {}, sentAt: {}, sendingBlob: {}, assemblies: {},
+    urlCache: {},
+    appliedVersion: -1, prevRoom: null,
+    danmaku: [], filmDraft: '', durSec: 0, seekPreview: null,
+    partnerBufferingAt: 0, movieBanner: '',
+    cinemaFull: false, ctrlVisible: true, lastTouch: 0,
+    videoKey: '', keepNode: null, keepNodeKey: '', hls: null, filmErr: '',
+    recordedFilmKey: '',
+    weather: LS.get('os.weather', {}),
+    lastPos: null, locBusy: false, photoBusy: false,
+    createDraft: { avatar: 'bunny' },
+    placeDraft: null, lastPokeAt: 0
+  };
+  if (!S.id.nickname) S.id.nickname = '';
+  LS.set('os.id', S.id);
+  if (S.space && S.space.spaceId) {
+    S.state = LS.get('os.state.' + S.space.spaceId, null) || C.defaultState();
+    S.view = S.space.partnerId ? 'main' : 'invite';
+  }
+  try {
+    var q = new URLSearchParams(location.search);
+    var inv = q.get('invite');
+    if (inv) {
+      S.joinCodeDraft = C.formatCode(inv);
+      if (!S.space) S.view = 'join';
+    }
+  } catch (e) { }
+
+  /* ============================================================
+   *  轻量 UI 反馈
+   * ============================================================ */
+  function toast(msg, ms) {
+    var d = document.createElement('div');
+    d.className = 'toast';
+    d.textContent = msg;
+    $toasts.appendChild(d);
+    setTimeout(function () {
+      d.style.transition = 'opacity .3s'; d.style.opacity = '0';
+      setTimeout(function () { if (d.parentNode) d.parentNode.removeChild(d); }, 320);
+    }, ms || 2400);
+  }
+  function hearts(n) {
+    var arr = ['💗', '💕', '✨', '💖', '🌸'];
+    for (var i = 0; i < (n || 8); i++) {
+      var s = document.createElement('span');
+      s.textContent = arr[i % arr.length];
+      s.style.left = (8 + Math.random() * 84) + 'vw';
+      s.style.bottom = '10vh';
+      s.style.animationDelay = (Math.random() * 0.4) + 's';
+      $hearts.appendChild(s);
+      (function (el) { setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 2900); })(s);
+    }
+  }
+  function vibrate(ms) { try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) { } }
+
+  /* ============================================================
+   *  本地存储：IndexedDB（照片原图）
+   * ============================================================ */
+  var dbp = null;
+  function idb() {
+    if (!dbp) {
+      dbp = new Promise(function (res, rej) {
+        var r = indexedDB.open('ourspace', 1);
+        r.onupgradeneeded = function () {
+          var db = r.result;
+          if (!db.objectStoreNames.contains('blobs')) db.createObjectStore('blobs');
+        };
+        r.onsuccess = function () { res(r.result); };
+        r.onerror = function () { rej(r.error); };
+      });
+    }
+    return dbp;
+  }
+  async function blobPut(id, bytes) {
+    var db = await idb();
+    return new Promise(function (res, rej) {
+      var t = db.transaction('blobs', 'readwrite');
+      t.objectStore('blobs').put(bytes, id);
+      t.oncomplete = function () { res(); };
+      t.onerror = function () { rej(t.error); };
+    });
+  }
+  async function blobGet(id) {
+    try {
+      var db = await idb();
+      return await new Promise(function (res, rej) {
+        var r = db.transaction('blobs').objectStore('blobs').get(id);
+        r.onsuccess = function () { res(r.result || null); };
+        r.onerror = function () { rej(r.error); };
+      });
+    } catch (e) { return null; }
+  }
+  async function blobDel(id) {
+    try {
+      var db = await idb();
+      return await new Promise(function (res) {
+        var t = db.transaction('blobs', 'readwrite');
+        t.objectStore('blobs').delete(id);
+        t.oncomplete = function () { res(); };
+        t.onerror = function () { res(); };
+      });
+    } catch (e) { }
+  }
+  function blobUrl(id, bytes) {
+    if (S.urlCache[id]) return S.urlCache[id];
+    var u = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
+    S.urlCache[id] = u;
+    return u;
+  }
+
+  /* ============================================================
+   *  空间与状态存取
+   * ============================================================ */
+  var spaceKey = function () { return C.b64uToBytes(S.space.spaceKeyB64); };
+  function persistState() { if (S.space && S.state) LS.set('os.state.' + S.space.spaceId, S.state); }
+  function saveSpace() { if (S.space) LS.set('os.space', S.space); else LS.del('os.space'); }
+  function savePending() { LS.set('os.pending', S.pendingBlobs); }
+  function myProfile() {
+    var old = (S.state && S.state.profiles && S.state.profiles[S.id.userId]) || {};
+    return Object.assign({
+      userId: S.id.userId, nickname: S.id.nickname || '小星', avatar: S.id.avatar || 'bunny',
+      birthday: '', city: S.city || '', tz: C.tzId(), signature: S.id.signature || '',
+      status: 'online', statusText: '', favColor: '#FF9EBB'
+    }, old, { userId: S.id.userId, updatedAt: Date.now() });
+  }
+  function profileOf(uid) { return (S.state && S.state.profiles && S.state.profiles[uid]) || null; }
+  function partnerOf() { return S.space && S.space.partnerId ? profileOf(S.space.partnerId) : null; }
+  function nickOf(uid) {
+    if (!uid) return 'TA';
+    if (uid === S.id.userId) return S.id.nickname || '我';
+    var p = profileOf(uid);
+    return (p && p.nickname) || 'TA';
+  }
+  function mutateState(fn, doRender) {
+    if (!S.state) return;
+    try { S.state = fn(S.state) || S.state; } catch (e) { console.warn('mutateState', e); }
+    persistState();
+    schedulePublish(240);
+    if (doRender !== false) scheduleRender();
+  }
+  var pubTimer = null;
+  function schedulePublish(ms) {
+    if (pubTimer) clearTimeout(pubTimer);
+    pubTimer = setTimeout(function () { pubTimer = null; publishState(); }, ms == null ? 240 : ms);
+  }
+  async function publishState() {
+    if (!S.space || !S.state || !S.mqtt || !S.mqtt.connected) return;
+    try {
+      var enc = await C.aesEnc(spaceKey(), C.utf8(JSON.stringify(S.state)), 'state');
+      S.mqtt.publish(C.topics.state(S.space.spaceId), enc, true);
+    } catch (e) { console.warn('publishState', e); }
+  }
+
+  /* ============================================================
+   *  MQTT：空间连接
+   * ============================================================ */
+  function brokerUrl() { return localStorage.getItem('os.broker') || 'wss://broker.emqx.io:8084/mqtt'; }
+  function disconnectMqtt() {
+    if (S.joinTimer) { clearInterval(S.joinTimer); S.joinTimer = null; }
+    var old = S.mqtt;
+    S.mqtt = null; S.conn = false; S.connecting = false;
+    if (old) { try { old.stop(); } catch (e) { } }
+  }
+  async function presencePayload(online, ts) {
+    var p = profileOf(S.id.userId) || myProfile();
+    var obj = {
+      userId: S.id.userId, online: !!online, status: p.status || 'online', statusText: p.statusText || '',
+      tz: C.tzId(), city: S.city || p.city || '', ts: ts || Date.now()
+    };
+    return C.aesEnc(spaceKey(), C.utf8(JSON.stringify(obj)), 'presence');
+  }
+  async function publishPresence(online, ts) {
+    if (!S.space || !S.mqtt) return;
+    try {
+      var enc = await presencePayload(online !== false, ts);
+      S.willPayload = enc;
+      S.mqtt.publish(C.topics.presence(S.space.spaceId, S.id.userId), enc, true);
+    } catch (e) { }
+  }
+  async function connectSpace() {
+    disconnectMqtt();
+    if (!S.space || !S.space.spaceId) return;
+    var sid = S.space.spaceId, uid = S.id.userId;
+    S.connecting = true;
+    scheduleRender();
+    var will = null;
+    try { will = await presencePayload(false, Date.now()); } catch (e) { }
+    S.inviteTopic = '';
+    var m = new C.Mqtt(brokerUrl(), 'os_web_' + uid + '_' + C.bytesToHex(C.rand(3)), {
+      willTopic: C.topics.presence(sid, uid), willPayload: will || new Uint8Array(0), willRetain: true,
+      keepAlive: 45,
+      onConnected: function () {
+        S.conn = true; S.connecting = false;
+        publishPresence(true);
+        publishState();
+        kickBlobs();
+        scheduleRender();
+      },
+      onDisconnected: function () { S.conn = false; scheduleRender(); },
+      onMessage: function (t, p) { handleSpaceMessage(t, p); }
+    });
+    m.subscribe([C.topics.state(sid), C.topics.presenceAll(sid), C.topics.blobWild(sid), C.topics.ack(sid), C.topics.room(sid)]);
+    if (!S.space.partnerId && S.space.inviteActive && S.space.inviteCode) {
+      C.inviteTopic(S.space.inviteCode).then(function (t) {
+        S.inviteTopic = t;
+        if (S.mqtt === m) m.subscribe([t]);
+      });
+    }
+    S.mqtt = m;
+    m.start();
+  }
+  function reconnect() { if (S.space) connectSpace(); else if (S.join) connectJoin(); }
+
+  /* ---------- 收到空间消息 ---------- */
+  function handleSpaceMessage(topic, payload) {
+    if (!S.space) return;
+    var sid = S.space.spaceId;
+    if (topic === C.topics.state(sid)) { handleRemoteState(payload); return; }
+    if (topic.indexOf('os/v1/s/' + sid + '/p/') === 0) { handlePresence(payload); return; }
+    if (topic.indexOf('os/v1/s/' + sid + '/b/') === 0) { handleBlobChunk(topic, payload); return; }
+    if (topic === C.topics.ack(sid)) { handleAck(payload); return; }
+    if (topic === C.topics.room(sid)) { handleRoomMsg(payload); return; }
+    if (S.inviteTopic && topic === S.inviteTopic) handleJoinRequest(payload);
+  }
+
+  async function handleRemoteState(payload) {
+    var plain = await C.aesDec(spaceKey(), payload, 'state');
+    if (!plain) return;
+    var remote;
+    try { remote = JSON.parse(C.fromUtf8(plain)); } catch (e) { return; }
+    if (remote.unbound) { onUnboundByPartner(); return; }
+    S.state = C.merge(S.state, remote);
+    persistState();
+    ensureBlobUrls();
+    requestMissingBlobs();
+    scheduleRender();
+  }
+
+  async function handlePresence(payload) {
+    var plain = await C.aesDec(spaceKey(), payload, 'presence');
+    if (!plain) return;
+    var p;
+    try { p = JSON.parse(C.fromUtf8(plain)); } catch (e) { return; }
+    if (!p.userId || p.userId === S.id.userId) return;
+    S.partnerPresence = p;
+    LS.set('os.pp', p);
+    if (p.online && p.ts) {
+      var sample = p.ts - Date.now();
+      S.clockOffset = S.clockOffset ? Math.round(S.clockOffset * 0.8 + sample * 0.2) : sample;
+    }
+    if (p.city && S.state && S.state.profiles[p.userId]) {
+      var pr = S.state.profiles[p.userId];
+      if (pr.city !== p.city || (p.tz && pr.tz !== p.tz)) {
+        S.state.profiles[p.userId] = Object.assign({}, pr, { city: p.city, tz: p.tz || pr.tz });
+        persistState();
+      }
+    }
+    recomputeOnline();
+    kickBlobs();
+    scheduleRender();
+  }
+  function recomputeOnline() {
+    var p = S.partnerPresence;
+    var on = !!(p && p.online && Date.now() - (p.ts || 0) < 80000);
+    if (on !== S.partnerOnline) {
+      S.partnerOnline = on;
+      if (on && S.state && S.state.filmRoom && S.state.filmRoom.active && S.tab === 2) toast('💗 ' + nickOf(S.space.partnerId) + ' 来一起看啦');
+      scheduleRender();
+    }
+  }
+
+  /* ---------- 房间短消息 ---------- */
+  async function sendRoom(type, text, extra) {
+    if (!S.space || !S.mqtt || !S.mqtt.connected) { toast('还没连上网络，稍等一下再试'); return; }
+    try {
+      var msg = { type: type, from: S.id.userId, ts: Date.now(), text: text || '', extra: extra || '' };
+      var enc = await C.aesEnc(spaceKey(), C.utf8(JSON.stringify(msg)), 'room');
+      S.mqtt.publish(C.topics.room(S.space.spaceId), enc, false);
+    } catch (e) { }
+  }
+  async function handleRoomMsg(payload) {
+    var plain = await C.aesDec(spaceKey(), payload, 'room');
+    if (!plain) return;
+    var m;
+    try { m = JSON.parse(C.fromUtf8(plain)); } catch (e) { return; }
+    if (!m || m.from === S.id.userId) return;
+    var name = nickOf(m.from);
+    switch (m.type) {
+      case 'poke':
+        S.lastPokeAt = Date.now();
+        toast('💗 ' + name + ' 想你了');
+        hearts(10);
+        vibrate(80);
+        scheduleRender();
+        break;
+      case 'danmaku':
+        S.danmaku.push({ from: m.from, name: name, text: m.text || '', ts: Date.now() });
+        S.danmaku = S.danmaku.slice(-40);
+        renderDanmaku();
+        break;
+      case 'buffering':
+        S.partnerBufferingAt = Date.now();
+        scheduleRender();
+        break;
+      case 'blobreq':
+        if (m.extra) uploadBlob(m.extra);
+        break;
+      case 'movie_invite':
+        S.movieBanner = m.text || '一部电影';
+        toast('🎬 ' + name + ' 开始了《' + S.movieBanner + '》，快来一起看！', 4200);
+        vibrate(160);
+        scheduleRender();
+        break;
+      case 'joined':
+        toast('💗 ' + name + ' 来一起看啦');
+        break;
+    }
+  }
+
+  /* ---------- 照片分片 ---------- */
+  async function handleBlobChunk(topic, payload) {
+    if (!S.space) return;
+    var prefix = 'os/v1/s/' + S.space.spaceId + '/b/';
+    var rest = topic.slice(prefix.length);
+    var i = rest.lastIndexOf('/');
+    if (i <= 0) return;
+    var blobId = rest.slice(0, i);
+    var idx = parseInt(rest.slice(i + 1), 10);
+    if (!isFinite(idx)) return;
+    if (blobId.indexOf('lvs_') === 0 || blobId.indexOf('vid_') === 0) return; // 实时同看/本地视频仅 App 支持
+    var dec = await C.aesDec(spaceKey(), payload, 'blob|' + blobId + '|' + idx);
+    if (!dec || dec.length < 3) return;
+    var total = C.readU16(dec, 0);
+    if (total <= 0 || total > 60000) return;
+    var data = dec.slice(2);
+    var asm = S.assemblies[blobId];
+    if (!asm || asm.total !== total) { asm = { total: total, parts: new Array(total), have: 0 }; S.assemblies[blobId] = asm; }
+    if (asm.parts[idx] === undefined) { asm.parts[idx] = data; asm.have++; }
+    S.blobProgress[blobId] = asm.have / total;
+    if (S.view === 'main' && S.tab === 3) scheduleRender();
+    if (asm.have === asm.total) {
+      delete S.assemblies[blobId];
+      var size = 0;
+      asm.parts.forEach(function (p) { size += p.length; });
+      var out = new Uint8Array(size), o = 0;
+      asm.parts.forEach(function (p) { out.set(p, o); o += p.length; });
+      await blobPut(blobId, out);
+      blobUrl(blobId, out);
+      delete S.blobProgress[blobId];
+      if (blobId.indexOf('av_') !== 0) sendAck(blobId);
+      scheduleRender();
+    }
+  }
+  async function sendAck(photoId) {
+    if (!S.space || !S.mqtt || !S.mqtt.connected) return;
+    try {
+      var ack = { from: S.id.userId, photoId: photoId, ts: Date.now() };
+      var enc = await C.aesEnc(spaceKey(), C.utf8(JSON.stringify(ack)), 'ack');
+      S.mqtt.publish(C.topics.ack(S.space.spaceId), enc, false);
+    } catch (e) { }
+  }
+  async function handleAck(payload) {
+    var plain = await C.aesDec(spaceKey(), payload, 'ack');
+    if (!plain) return;
+    var a;
+    try { a = JSON.parse(C.fromUtf8(plain)); } catch (e) { return; }
+    if (!a || a.from === S.id.userId || !a.photoId) return;
+    var had = S.pendingBlobs.indexOf(a.photoId) >= 0;
+    if (had) { S.pendingBlobs = S.pendingBlobs.filter(function (x) { return x !== a.photoId; }); savePending(); }
+    delete S.blobProgress[a.photoId];
+    if (had) scheduleRender();
+  }
+
+  /* ============================================================
+   *  绑定：邀请 / 申请 / 同意 / 加入
+   * ============================================================ */
+  function doCreate() {
+    var nick = val('c-nick').trim() || '小星';
+    var sig = val('c-sig').trim();
+    var spaceName = val('c-space').trim() || '我们的星河小屋';
+    var since = val('c-since') || '';
+    S.id.nickname = nick; S.id.avatar = S.createDraft.avatar || 'bunny'; S.id.signature = sig;
+    LS.set('os.id', S.id);
+    var now = Date.now();
+    var spaceId = C.genSpaceId(), key = C.genSpaceKey(), code = C.genInviteCode();
+    var st = C.defaultState();
+    st.meta = Object.assign({}, st.meta, { spaceName: spaceName, togetherSince: since, updatedAt: now });
+    st.profiles[S.id.userId] = Object.assign(myProfile(), { nickname: nick, avatar: S.id.avatar, signature: sig, updatedAt: now });
+    S.space = {
+      spaceId: spaceId, spaceKeyB64: C.bytesToB64u(key), partnerId: '', inviteCode: code,
+      inviteExpiresAt: now + 24 * 3600 * 1000, inviteActive: true, boundAt: 0, isInviter: true
+    };
+    S.state = st;
+    saveSpace(); persistState();
+    S.view = 'invite';
+    render();
+    connectSpace();
+  }
+  function inviteLink() {
+    var code = S.space && S.space.inviteCode ? S.space.inviteCode : '';
+    var base = location.origin + location.pathname;
+    return base + '?invite=' + encodeURIComponent(code);
+  }
+  function copyText(text, okMsg) {
+    var done = function () { toast(okMsg || '已复制'); };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text, done); });
+    } else fallbackCopy(text, done);
+  }
+  function fallbackCopy(text, done) {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      done();
+    } catch (e) { toast('复制失败，请手动长按复制'); }
+  }
+  function regenInvite() {
+    if (!S.space) return;
+    S.space.inviteCode = C.genInviteCode();
+    S.space.inviteExpiresAt = Date.now() + 24 * 3600 * 1000;
+    S.space.inviteActive = true;
+    S.inviteRequests = [];
+    saveSpace();
+    render();
+    connectSpace();
+    toast('已生成新邀请码');
+  }
+  function revokeInvite() {
+    if (!S.space) return;
+    S.space.inviteActive = false;
+    S.space.inviteCode = '';
+    S.inviteRequests = [];
+    saveSpace();
+    render();
+    connectSpace();
+    toast('已撤销邀请，别人无法再加入');
+  }
+
+  async function handleJoinRequest(payload) {
+    if (!S.space) return;
+    var req;
+    try { req = JSON.parse(C.fromUtf8(payload)); } catch (e) { return; }
+    if (!req.userId || req.userId === S.id.userId || !req.ts) return;
+    if (S.space.partnerId) {
+      var cached = S.approvedCache[req.userId];
+      if (req.userId === S.space.partnerId && cached && Date.now() - cached.ts < 120000 && S.mqtt && S.inviteTopic) {
+        S.mqtt.publish(C.inviteRespTopic(S.inviteTopic, req.userId), cached.bytes, false);
+      }
+      return;
+    }
+    if (!S.space.inviteActive) return;
+    if (Date.now() > (S.space.inviteExpiresAt || 0)) return;
+    if (req.ts > Date.now() + 10 * 60000) return;
+    var i = -1;
+    for (var k = 0; k < S.inviteRequests.length; k++) if (S.inviteRequests[k].userId === req.userId) { i = k; break; }
+    if (i >= 0) S.inviteRequests[i] = req; else S.inviteRequests.push(req);
+    if (S.view !== 'invite') S.view = 'invite';
+    if (S.view === 'main') { S.tab = 4; }
+    scheduleRender();
+    if (i < 0) { toast('💌 收到 ' + (req.nickname || 'TA') + ' 的绑定申请', 3600); hearts(6); vibrate(120); }
+  }
+
+  async function approveJoin(req) {
+    try {
+      if (!S.mqtt || !S.mqtt.connected) { toast('还没连上网络，稍后再试'); return; }
+      if (!S.inviteTopic) await C.inviteTopic(S.space.inviteCode || '').then(function (t) { S.inviteTopic = t; });
+      var eph = await C.genEcKey();
+      var shared = await C.ecdh(eph.priv, req.ecdhPub);
+      var respNonce = C.rand(16);
+      var session = await C.hkdf(shared, respNonce, 'ourspace-bind-v1', 32);
+      var bind = { spaceId: S.space.spaceId, spaceKey: S.space.spaceKeyB64, inviter: myProfile(), meta: S.state.meta, ts: Date.now() };
+      var cipher = await C.aesEnc(session, C.utf8(JSON.stringify(bind)), 'bind-v1');
+      var resp = { v: 1, ok: true, reason: '', ecdhPub: eph.pubB64, nonce: C.bytesToB64u(respNonce), payload: C.bytesToB64u(cipher) };
+      var bytes = C.utf8(JSON.stringify(resp));
+      var topic = C.inviteRespTopic(S.inviteTopic, req.userId);
+      S.approvedCache[req.userId] = { ts: Date.now(), bytes: bytes };
+      for (var i = 0; i < 3; i++) {
+        S.mqtt.publish(topic, bytes, false);
+        await sleep(350);
+      }
+      var now = Date.now();
+      S.space.partnerId = req.userId;
+      S.space.boundAt = now;
+      S.space.inviteActive = false;
+      S.space.inviteCode = '';
+      saveSpace();
+      S.state = Object.assign({}, S.state, {
+        profiles: Object.assign({}, S.state.profiles, {
+          // 用申请里的资料；等对方上线后会推送正式资料覆盖
+          [req.userId]: Object.assign({}, {
+            userId: req.userId, nickname: req.nickname || 'TA', avatar: req.avatar || 'bunny',
+            birthday: '', city: '', tz: '', signature: req.signature || '', status: 'online',
+            statusText: '', favColor: '#FF9EBB', updatedAt: now
+          })
+        }),
+        messages: (S.state.messages || []).concat([{ id: C.genId(), from: req.userId, ts: now, type: 'system', text: '我们绑定成功啦 💗', extra: '' }]).slice(-150)
+      });
+      persistState();
+      S.inviteRequests = [];
+      S.view = 'bound';
+      render();
+      hearts(12);
+      connectSpace();
+    } catch (e) {
+      console.warn('approveJoin', e);
+      toast('同意失败：' + ((e && e.message) || e));
+    }
+  }
+  async function rejectJoin(userId) {
+    try {
+      if (S.mqtt && S.mqtt.connected && S.inviteTopic) {
+        var resp = { v: 1, ok: false, reason: '对方拒绝了这次绑定', ecdhPub: '', nonce: '', payload: '' };
+        S.mqtt.publish(C.inviteRespTopic(S.inviteTopic, userId), C.utf8(JSON.stringify(resp)), false);
+      }
+    } catch (e) { }
+    S.inviteRequests = S.inviteRequests.filter(function (r) { return r.userId !== userId; });
+    render();
+    toast('已拒绝');
+  }
+
+  async function startJoin() {
+    var raw = val('joinCodeInput') || S.joinCodeDraft || '';
+    S.joinCodeDraft = raw;
+    var code8 = C.normalizeCode(raw);
+    if (code8.length !== 8) { toast('邀请码是 8 位字母数字，例如 ABCD-EFGH'); return; }
+    var jn = val('j-nick').trim();
+    if (jn) S.id.nickname = jn;
+    if (!S.id.nickname) S.id.nickname = '小星';
+    LS.set('os.id', S.id);
+    var ec = await C.genEcKey();
+    var nonce = C.rand(16);
+    var req = {
+      v: 1, userId: S.id.userId, nickname: S.id.nickname || '小星', avatar: S.id.avatar || 'bunny',
+      signature: S.id.signature || '', ecdhPub: ec.pubB64, nonce: C.bytesToB64u(nonce), ts: Date.now()
+    };
+    var inv = await C.inviteTopic(code8);
+    S.join = { code: code8, inv: inv, ec: ec, nonce: nonce, req: req };
+    S.view = 'join-wait';
+    S.joinMsg = '';
+    render();
+    connectJoin();
+  }
+  function connectJoin() {
+    var j = S.join;
+    if (!j) return;
+    disconnectMqtt();
+    S.connecting = true;
+    var respTopic = C.inviteRespTopic(j.inv, S.id.userId);
+    var m = new C.Mqtt(brokerUrl(), 'os_webj_' + S.id.userId + '_' + C.bytesToHex(C.rand(3)), {
+      keepAlive: 45,
+      onConnected: function () {
+        S.conn = true; S.connecting = false;
+        publishJoinReq();
+        scheduleRender();
+      },
+      onDisconnected: function () { S.conn = false; scheduleRender(); },
+      onMessage: function (t, p) { if (t === respTopic) handleJoinResponse(p); }
+    });
+    m.subscribe([respTopic]);
+    S.mqtt = m;
+    m.start();
+    if (S.joinTimer) clearInterval(S.joinTimer);
+    S.joinTimer = setInterval(publishJoinReq, 5000);
+  }
+  function publishJoinReq() {
+    var j = S.join;
+    if (!j || !S.mqtt || !S.mqtt.connected) return;
+    try {
+      j.req.ts = Date.now();
+      S.mqtt.publish(j.inv, C.utf8(JSON.stringify(j.req)), false);
+    } catch (e) { }
+  }
+  function cancelJoin() {
+    S.join = null;
+    S.joinMsg = '';
+    S.view = S.space ? 'main' : 'welcome';
+    disconnectMqtt();
+    if (S.space) connectSpace();
+    render();
+  }
+  async function handleJoinResponse(payload) {
+    var j = S.join;
+    if (!j || S.space) return;
+    var resp;
+    try { resp = JSON.parse(C.fromUtf8(payload)); } catch (e) { return; }
+    if (!resp.ok) {
+      S.join = null; S.joinMsg = resp.reason || '对方暂时无法绑定';
+      disconnectMqtt();
+      S.view = 'join';
+      render();
+      toast('😢 ' + S.joinMsg, 3200);
+      return;
+    }
+    if (!resp.ecdhPub || !resp.nonce || !resp.payload) return;
+    try {
+      var shared = await C.ecdh(j.ec.priv, resp.ecdhPub);
+      var session = await C.hkdf(shared, C.b64uToBytes(resp.nonce), 'ourspace-bind-v1', 32);
+      var plain = await C.aesDec(session, C.b64uToBytes(resp.payload), 'bind-v1');
+      if (!plain || S.space) return;
+      var bind = JSON.parse(C.fromUtf8(plain));
+      if (!bind.spaceId || !bind.spaceKey || !bind.inviter || !bind.inviter.userId) return;
+      var now = Date.now();
+      var me = myProfile();
+      var st = C.defaultState();
+      st.meta = bind.meta || st.meta;
+      st.profiles = {};
+      st.profiles[S.id.userId] = me;
+      st.profiles[bind.inviter.userId] = bind.inviter;
+      st.messages = [{ id: C.genId(), from: S.id.userId, ts: now, type: 'system', text: '我们绑定成功啦 💗', extra: '' }];
+      S.space = {
+        spaceId: bind.spaceId, spaceKeyB64: bind.spaceKey, partnerId: bind.inviter.userId,
+        boundAt: now, inviteActive: false, inviteCode: '', inviteExpiresAt: 0, isInviter: false
+      };
+      S.state = st;
+      S.join = null;
+      if (S.joinTimer) { clearInterval(S.joinTimer); S.joinTimer = null; }
+      saveSpace(); persistState();
+      S.view = 'bound';
+      render();
+      hearts(12);
+      connectSpace();
+    } catch (e) { console.warn('handleJoinResponse', e); }
+  }
+
+  function onUnboundByPartner() {
+    if (!S.space) return;
+    toast('💔 ' + nickOf(S.space.partnerId) + ' 解除了绑定', 4200);
+    cleanupSpace();
+  }
+  async function doUnbind() {
+    if (!S.space) return;
+    mutateState(function (s) { return Object.assign({}, s, { unbound: true, unboundAt: Date.now() }); }, false);
+    persistState();
+    await publishState();
+    await sleep(900);
+    cleanupSpace();
+    toast('已解除绑定');
+  }
+  function cleanupSpace() {
+    var sid = S.space && S.space.spaceId;
+    disconnectMqtt();
+    if (sid) LS.del('os.state.' + sid);
+    LS.del('os.pp');
+    S.space = null; S.state = null;
+    S.pendingBlobs = []; savePending();
+    S.tab = 0; S.chatOpen = false; S.modal = null;
+    S.partnerOnline = false; S.partnerPresence = null;
+    S.appliedVersion = -1; S.prevRoom = null; S.cinemaFull = false; S.keepNode = null;
+    S.view = 'welcome';
+    render();
+  }
+
+  /* ============================================================
+   *  照片：压缩 / 上传 / 补齐
+   * ============================================================ */
+  var CHUNK = 48 * 1024;
+  async function compressImage(file, maxDim, quality) {
+    var url = URL.createObjectURL(file);
+    try {
+      var img = await new Promise(function (res, rej) {
+        var im = new Image();
+        im.onload = function () { res(im); };
+        im.onerror = function () { rej(new Error('图片无法读取')); };
+        im.src = url;
+      });
+      var scale = Math.min(1, (maxDim || 1280) / Math.max(img.width, img.height));
+      var w = Math.max(1, Math.round(img.width * scale)), h = Math.max(1, Math.round(img.height * scale));
+      var cv = document.createElement('canvas');
+      cv.width = w; cv.height = h;
+      cv.getContext('2d').drawImage(img, 0, 0, w, h);
+      var blob = await new Promise(function (res) { cv.toBlob(res, 'image/jpeg', quality || 0.82); });
+      var bytes = new Uint8Array(await blob.arrayBuffer());
+      return { bytes: bytes, w: w, h: h };
+    } finally { URL.revokeObjectURL(url); }
+  }
+
+  async function uploadBlob(id) {
+    if (!S.space || !S.mqtt || !S.mqtt.connected || S.sendingBlob[id]) return;
+    var bytes = await blobGet(id);
+    if (!bytes || !bytes.length) return;
+    S.sendingBlob[id] = true;
+    try {
+      var total = Math.ceil(bytes.length / CHUNK);
+      if (!total || total > 60000) return;
+      var key = spaceKey();
+      for (var i = 0; i < total; i++) {
+        if (!S.mqtt || !S.mqtt.connected) break;
+        var part = bytes.subarray(i * CHUNK, Math.min(bytes.length, (i + 1) * CHUNK));
+        var plain = C.concat(C.u16(total), part);
+        var enc = await C.aesEnc(key, plain, 'blob|' + id + '|' + i);
+        S.mqtt.publish(C.topics.blob(S.space.spaceId, id, i), enc, false);
+        S.blobProgress[id] = (i + 1) / total;
+        if (S.tab === 3 && S.view === 'main') scheduleRender();
+        if (i < total - 1) await sleep(45);
+      }
+    } finally {
+      S.sendingBlob[id] = false;
+      delete S.blobProgress[id];
+      scheduleRender();
+    }
+  }
+
+  function kickBlobs() {
+    if (!S.space || !S.mqtt || !S.mqtt.connected || !S.partnerOnline) return;
+    var now = Date.now();
+    for (var i = 0; i < S.pendingBlobs.length; i++) {
+      var id = S.pendingBlobs[i];
+      if (now - (S.sentAt[id] || 0) < 14000) continue;
+      S.sentAt[id] = now;
+      uploadBlob(id);
+    }
+  }
+
+  var blobReqAt = {};
+  function requestMissingBlobs() {
+    if (!S.space || !S.state || !S.mqtt || !S.mqtt.connected || !S.partnerOnline) return;
+    var now = Date.now();
+    var ask = function (id) {
+      if (!id || S.urlCache[id] || S.assemblies[id] || S.sendingBlob[id]) return;
+      if (S.pendingBlobs.indexOf(id) >= 0) return;
+      if (now - (blobReqAt[id] || 0) < 20000) return;
+      blobReqAt[id] = now;
+      sendRoom('blobreq', '', id);
+    };
+    var profs = S.state.profiles || {};
+    Object.keys(profs).forEach(function (u) {
+      var av = profs[u] && profs[u].avatar;
+      if (av && av.indexOf('p:') === 0) ask(av.slice(2));
+    });
+    (S.state.photos || []).forEach(function (p) { ask(p.id); });
+  }
+
+  function ensureBlobUrls() {
+    if (!S.state) return;
+    var ids = {};
+    var profs = S.state.profiles || {};
+    Object.keys(profs).forEach(function (u) {
+      var av = profs[u] && profs[u].avatar;
+      if (av && av.indexOf('p:') === 0) ids[av.slice(2)] = 1;
+    });
+    (S.state.photos || []).forEach(function (p) { if (p && p.id) ids[p.id] = 1; });
+    if (S.state.meta && S.state.meta.coverPhotoId) ids[S.state.meta.coverPhotoId] = 1;
+    var list = Object.keys(ids).filter(function (id) { return !S.urlCache[id]; });
+    if (!list.length) return;
+    (async function () {
+      var loaded = 0;
+      for (var i = 0; i < list.length; i++) {
+        var b = await blobGet(list[i]);
+        if (b) { blobUrl(list[i], b); loaded++; }
+      }
+      if (loaded) scheduleRender();
+    })();
+  }
+
+  async function handlePhotoFiles(files) {
+    if (!files || !files.length || S.photoBusy || !S.space) return;
+    S.photoBusy = true;
+    try {
+      var now = Date.now();
+      for (var i = 0; i < files.length; i++) {
+        var f = files[i];
+        if (!/^image\//i.test(f.type || '')) continue;
+        try {
+          toast('📸 正在处理照片 ' + (i + 1) + '/' + files.length, 1400);
+          var out = await compressImage(f, 1280, 0.82);
+          var id = C.genId();
+          await blobPut(id, out.bytes);
+          blobUrl(id, out.bytes);
+          S.pendingBlobs.push(id);
+          savePending();
+          S.sentAt[id] = Date.now();
+          mutateState(function (s) {
+            return Object.assign({}, s, {
+              photos: (s.photos || []).concat([{
+                id: id, from: S.id.userId, ts: now + i, title: '', desc: '', takenDate: C.todayStr(),
+                place: S.city || '', category: '日常', x: 0, y: 0, rot: 0, scale: 1, z: 0,
+                w: out.w, h: out.h, hash: C.bytesToHex(C.rand(6)), updatedAt: now + i, deleted: false
+              }]).slice(-90)
+            });
+          }, true);
+          uploadBlob(id);
+        } catch (e) { console.warn('photo', e); toast('有一张照片处理失败：' + ((e && e.message) || e)); }
+      }
+      toast('💗 照片已加入照片墙，正在加密传给 TA');
+    } finally { S.photoBusy = false; render(); }
+  }
+  async function handleAvatarFile(file) {
+    if (!file || !S.space) return;
+    try {
+      toast('正在设置头像…', 1400);
+      var out = await compressImage(file, 512, 0.86);
+      var id = 'av_' + S.id.userId;
+      await blobPut(id, out.bytes);
+      blobUrl(id, out.bytes);
+      if (S.pendingBlobs.indexOf(id) < 0) { S.pendingBlobs.push(id); savePending(); }
+      S.sentAt[id] = Date.now();
+      var me = myProfile();
+      me.avatar = 'p:' + id;
+      S.id.avatar = 'p:' + id;
+      LS.set('os.id', S.id);
+      mutateState(function (s) {
+        return Object.assign({}, s, { profiles: Object.assign({}, s.profiles, { [S.id.userId]: me }) });
+      }, true);
+      uploadBlob(id);
+      publishPresence(true);
+    } catch (e) { toast('头像设置失败：' + ((e && e.message) || e)); }
+  }
+  function deletePhoto(id) {
+    var now = Date.now();
+    mutateState(function (s) {
+      return Object.assign({}, s, {
+        photos: (s.photos || []).filter(function (p) { return p.id !== id; }),
+        tombstones: (s.tombstones || []).concat([{ key: 'photo:' + id, updatedAt: now }]).slice(-400)
+      });
+    }, true);
+    S.modal = null;
+    S.pendingBlobs = S.pendingBlobs.filter(function (x) { return x !== id; });
+    savePending();
+    blobDel(id);
+    var u = S.urlCache[id];
+    if (u) { try { URL.revokeObjectURL(u); } catch (e) { } delete S.urlCache[id]; }
+    schedulePublish(80);
+    toast('已删除照片');
+  }
+  function setPhotoTitle(id, title) {
+    mutateState(function (s) {
+      return Object.assign({}, s, {
+        photos: (s.photos || []).map(function (p) {
+          return p.id === id ? Object.assign({}, p, { title: title, updatedAt: Date.now() }) : p;
+        })
+      });
+    }, false);
+    S.modal = null;
+    schedulePublish(60);
+    render();
+    toast('已保存');
+  }
+  function setCoverPhoto(id) {
+    mutateState(function (s) {
+      return Object.assign({}, s, { meta: Object.assign({}, s.meta, { coverPhotoId: id, updatedAt: Date.now() }) });
+    }, false);
+    S.modal = null;
+    schedulePublish(60);
+    render();
+    toast('已设为封面');
+  }
+
+  /* ============================================================
+   *  定位 / 反查地名 / 天气
+   * ============================================================ */
+  function geoErr(e) {
+    var m = { 1: '定位权限被拒绝，请在浏览器/系统设置里允许定位', 2: '暂时获取不到位置，请检查网络或定位服务', 3: '定位超时，请重试一次' };
+    return m[e && e.code] || '定位失败';
+  }
+  function getMyPos() {
+    return new Promise(function (res, rej) {
+      if (!navigator.geolocation) { rej(new Error('这个浏览器不支持定位')); return; }
+      navigator.geolocation.getCurrentPosition(
+        function (p) { res({ lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy || 0 }); },
+        function (e) { rej(new Error(geoErr(e))); },
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 }
+      );
+    });
+  }
+  async function reverseGeo(lat, lon) {
+    try {
+      var r = await fetch('https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=' + lat + '&longitude=' + lon + '&localityLanguage=zh');
+      var j = await r.json();
+      return j.city || j.locality || j.principalSubdivision || j.countryName || '';
+    } catch (e) { return ''; }
+  }
+  function weatherInfo(code) {
+    var map = {
+      0: ['☀️', '晴'], 1: ['🌤️', '晴间多云'], 2: ['⛅', '多云'], 3: ['☁️', '阴'],
+      45: ['🌫️', '雾'], 48: ['🌫️', '雾'], 51: ['🌦️', '毛毛雨'], 53: ['🌦️', '小雨'], 55: ['🌧️', '小雨'],
+      61: ['🌧️', '雨'], 63: ['🌧️', '中雨'], 65: ['🌧️', '大雨'], 66: ['🌧️', '冻雨'], 67: ['🌧️', '冻雨'],
+      71: ['🌨️', '雪'], 73: ['❄️', '雪'], 75: ['❄️', '大雪'], 77: ['🌨️', '雪粒'],
+      80: ['🌦️', '阵雨'], 81: ['🌧️', '阵雨'], 82: ['⛈️', '暴雨'], 85: ['🌨️', '阵雪'], 86: ['❄️', '阵雪'],
+      95: ['⛈️', '雷阵雨'], 96: ['⛈️', '雷阵雨伴冰雹'], 99: ['⛈️', '强雷暴']
+    };
+    return map[code] || ['🌤️', ''];
+  }
+  function weatherKey(lat, lon) { return lat.toFixed(1) + ',' + lon.toFixed(1); }
+  async function fetchWeather(lat, lon) {
+    var key = weatherKey(lat, lon);
+    if (S.weather[key] && Date.now() - (S.weather[key].ts || 0) < 30 * 60000) return;
+    try {
+      var r = await fetch('https://api.open-meteo.com/v1/forecast?latitude=' + lat + '&longitude=' + lon + '&current=temperature_2m,weather_code&timezone=auto');
+      var j = await r.json();
+      if (j && j.current && typeof j.current.temperature_2m === 'number') {
+        S.weather[key] = { t: Math.round(j.current.temperature_2m), code: j.current.weather_code, ts: Date.now() };
+        LS.set('os.weather', S.weather);
+        scheduleRender();
+      }
+    } catch (e) { }
+  }
+  async function shareLocation() {
+    if (S.locBusy || !S.space) return;
+    S.locBusy = true;
+    toast('📍 正在定位…', 1800);
+    try {
+      var p = await getMyPos();
+      S.lastPos = p;
+      var city = await reverseGeo(p.lat, p.lon);
+      if (city) { S.city = city; localStorage.setItem('os.city', city); }
+      var now = Date.now();
+      var loc = {
+        userId: S.id.userId, mode: 'exact', until: now + 24 * 3600 * 1000,
+        point: { lat: p.lat, lon: p.lon, acc: p.acc, ts: now, city: city || S.city, tz: C.tzId() }, updatedAt: now
+      };
+      mutateState(function (s) {
+        return Object.assign({}, s, { locations: Object.assign({}, s.locations, { [S.id.userId]: loc }) });
+      }, true);
+      var me = myProfile();
+      me.city = city || S.city;
+      mutateState(function (s) {
+        return Object.assign({}, s, { profiles: Object.assign({}, s.profiles, { [S.id.userId]: me }) });
+      }, false);
+      publishPresence(true);
+      fetchWeather(p.lat, p.lon);
+      toast('📍 位置已共享给 TA');
+    } catch (e) { toast('📍 ' + ((e && e.message) || e), 3200); }
+    finally { S.locBusy = false; render(); }
+  }
+  function stopLocation() {
+    if (!S.space) return;
+    mutateState(function (s) {
+      return Object.assign({}, s, {
+        locations: Object.assign({}, s.locations, {
+          [S.id.userId]: { userId: S.id.userId, mode: 'off', until: 0, point: null, updatedAt: Date.now() }
+        })
+      });
+    }, true);
+    toast('已停止共享位置');
+  }
+  function activeLocation(uid) {
+    var l = S.state && S.state.locations ? S.state.locations[uid] : null;
+    if (!l || l.mode === 'off' || !l.point) return null;
+    if (l.until && Date.now() > l.until) return null;
+    return l;
+  }
+  function addPlaceKind() {
+    if (!S.space) return;
+    S.placeDraft = { lat: 0, lon: 0, city: S.city || '' };
+    var fill = function (lat, lon) { S.placeDraft = { lat: lat, lon: lon, city: S.city || '' }; S.modal = { type: 'place' }; render(); };
+    if (S.lastPos) { fill(S.lastPos.lat, S.lastPos.lon); return; }
+    toast('📍 先获取一下当前位置…', 1500);
+    getMyPos().then(function (p) {
+      S.lastPos = p;
+      fill(p.lat, p.lon);
+    }, function (e) { toast('拿不到位置，先用文字记一下吧（' + ((e && e.message) || e) + '）'); S.placeDraft = { lat: 0, lon: 0, city: '' }; S.modal = { type: 'place' }; render(); });
+  }
+  function savePlace() {
+    var name = val('pl-name').trim() || '一个特别的地方';
+    var note = val('pl-note').trim();
+    var date = val('pl-date') || C.todayStr();
+    var cat = val('pl-cat') || '其他';
+    var d = S.placeDraft || { lat: 0, lon: 0 };
+    var now = Date.now();
+    mutateState(function (s) {
+      return Object.assign({}, s, {
+        places: (s.places || []).concat([{
+          id: C.genId(), name: name, lat: d.lat || 0, lon: d.lon || 0, note: note, date: date,
+          category: cat, photoId: '', from: S.id.userId, ts: now, updatedAt: now, deleted: false
+        }])
+      });
+    }, true);
+    S.modal = null;
+    render();
+    toast('📍 地点已收藏');
+  }
+  function delPlace(id) {
+    var now = Date.now();
+    mutateState(function (s) {
+      return Object.assign({}, s, {
+        places: (s.places || []).filter(function (p) { return p.id !== id; }),
+        tombstones: (s.tombstones || []).concat([{ key: 'place:' + id, updatedAt: now }]).slice(-400)
+      });
+    }, true);
+    schedulePublish(60);
+    toast('已删除地点');
+  }
+
+  /* ============================================================
+   *  资料 / 空间设置 / 纪念日
+   * ============================================================ */
+  function saveProfile() {
+    var nick = val('p-nick').trim() || '小星';
+    var sig = val('p-sig').trim();
+    var av = S.profileAvatarPick || S.id.avatar || 'bunny';
+    if (av.indexOf('p:') !== 0) S.id.avatar = av;
+    S.id.nickname = nick; S.id.signature = sig;
+    LS.set('os.id', S.id);
+    var me = myProfile();
+    me.nickname = nick; me.signature = sig; me.avatar = av; me.birthday = val('p-bday') || ''; me.city = val('p-city').trim() || me.city;
+    S.profileAvatarPick = null;
+    mutateState(function (s) {
+      return Object.assign({}, s, { profiles: Object.assign({}, s.profiles, { [S.id.userId]: me }) });
+    }, false);
+    S.modal = null;
+    schedulePublish(60);
+    publishPresence(true);
+    render();
+    toast('资料已保存');
+  }
+  function saveMeta() {
+    var spaceName = val('m-name').trim() || '我们的星河小屋';
+    var since = val('m-since') || '';
+    var met = val('m-met') || '';
+    var next = val('m-next') || '';
+    mutateState(function (s) {
+      return Object.assign({}, s, {
+        meta: Object.assign({}, s.meta, {
+          spaceName: spaceName, togetherSince: since, metSince: met, nextMeet: next, updatedAt: Date.now()
+        })
+      });
+    }, false);
+    S.modal = null;
+    schedulePublish(60);
+    render();
+    toast('已保存');
+  }
+  function saveAnniv() {
+    var title = val('an-title').trim() || '纪念日';
+    var date = val('an-date') || '';
+    if (!date) { toast('选一个日期吧'); return; }
+    var yearly = val('an-yearly') !== '0';
+    var now = Date.now();
+    mutateState(function (s) {
+      return Object.assign({}, s, {
+        anniversaries: (s.anniversaries || []).concat([{
+          id: C.genId(), title: title, date: date, yearly: yearly, from: S.id.userId, ts: now, updatedAt: now, deleted: false
+        }])
+      });
+    }, false);
+    S.modal = null;
+    schedulePublish(60);
+    render();
+    toast('🎂 已添加纪念日');
+  }
+  function delAnniv(id) {
+    var now = Date.now();
+    mutateState(function (s) {
+      return Object.assign({}, s, {
+        anniversaries: (s.anniversaries || []).filter(function (a) { return a.id !== id; }),
+        tombstones: (s.tombstones || []).concat([{ key: 'anniv:' + id, updatedAt: now }]).slice(-400)
+      });
+    }, true);
+    schedulePublish(60);
+    toast('已删除');
+  }
+
+  /* ============================================================
+   *  状态 / 聊天 / 想你 / 签到
+   * ============================================================ */
+  function setStatus(key, text) {
+    var me = myProfile();
+    me.status = key; me.statusText = text || '';
+    mutateState(function (s) {
+      return Object.assign({}, s, { profiles: Object.assign({}, s.profiles, { [S.id.userId]: me }) });
+    }, false);
+    S.modal = null;
+    schedulePublish(60);
+    publishPresence(true);
+    render();
+    toast('状态已更新');
+  }
+  function doPoke() {
+    sendRoom('poke');
+    hearts(8);
+    toast('💗 已经告诉 TA 你想 TA 啦');
+    mutateState(function (s) {
+      return Object.assign({}, s, {
+        messages: (s.messages || []).concat([{ id: C.genId(), from: S.id.userId, ts: Date.now(), type: 'poke', text: '想你一下 💗', extra: '' }]).slice(-150)
+      });
+    }, true);
+  }
+  function doCheckin() {
+    var today = C.todayStr(), me = S.id.userId;
+    var done = (S.state.checkins || []).some(function (c) { return c.userId === me && c.date === today; });
+    if (done) { toast('今天已经签到过啦 💗'); return; }
+    var now = Date.now();
+    mutateState(function (s) {
+      return Object.assign({}, s, {
+        checkins: (s.checkins || []).concat([{ id: C.genId(), userId: me, date: today, ts: now }]).slice(-200)
+      });
+    }, true);
+    sendRoom('poke');
+    toast('✅ 签到成功，今天也想你 365 次');
+  }
+  function sendChat() {
+    var text = (val('chatInput') || S.chatDraft || '').trim();
+    if (!text) return;
+    S.chatDraft = '';
+    var now = Date.now();
+    mutateState(function (s) {
+      return Object.assign({}, s, {
+        messages: (s.messages || []).concat([{ id: C.genId(), from: S.id.userId, ts: now, type: 'text', text: text, extra: '' }]).slice(-150)
+      });
+    }, true);
+    setTimeout(function () { scrollChat(); }, 30);
+  }
+  function scrollChat() {
+    var el = $('chatScroll');
+    if (el) el.scrollTop = el.scrollHeight;
+    var d = $('danChat');
+    if (d) d.scrollTop = d.scrollHeight;
+  }
+  function sendDanmaku() {
+    var text = (val('filmChatInput') || S.filmDraft || '').trim();
+    if (!text) return;
+    S.filmDraft = '';
+    sendRoom('danmaku', text);
+    S.danmaku.push({ from: S.id.userId, name: nickOf(S.id.userId), text: text, ts: Date.now() });
+    S.danmaku = S.danmaku.slice(-40);
+    renderDanmaku();
+    var inp = $('filmChatInput');
+    if (inp) inp.value = '';
+  }
+  function exportData() {
+    try {
+      var blob = new Blob([JSON.stringify(S.state, null, 2)], { type: 'application/json' });
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'ourspace-backup-' + C.todayStr() + '.json';
+      document.body.appendChild(a); a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); if (a.parentNode) a.parentNode.removeChild(a); }, 800);
+      toast('已导出加密空间的数据（JSON）');
+    } catch (e) { toast('导出失败'); }
+  }
+
+  /* ============================================================
+   *  影院：状态同步
+   * ============================================================ */
+  function videoKeyOf(r) { return (r.kind || 'url') + '|' + (r.url || '') + '|' + (r.videoId || ''); }
+  function filmPosMs(r, now) {
+    if (!r.playing) return r.posMs || 0;
+    var nowA = r.actor === S.id.userId ? now : now + S.clockOffset;
+    return (r.posMs || 0) + Math.max(0, nowA - (r.anchorTs || now)) * (r.speed || 1);
+  }
+  function baseRoom() {
+    return Object.assign({}, C.defaultRoom(), S.state.filmRoom || {});
+  }
+  function filmOp(fn, silent) {
+    var old = baseRoom();
+    var next = Object.assign({}, old, fn(old), {
+      version: (old.version || 0) + 1, updatedAt: Date.now(), actor: S.id.userId
+    });
+    S.state.filmRoom = next;
+    persistState();
+    schedulePublish(60);
+    S.appliedVersion = next.version;
+    S.prevRoom = Object.assign({}, next);
+    applyFilmState(true);
+    if (!silent) render();
+  }
+  function parseBili(text) {
+    var s = text || '';
+    var m = /(BV[0-9A-Za-z]{10})/.exec(s);
+    if (m) return m[1];
+    var av = /bilibili\.com\/video\/av(\d+)/i.exec(s);
+    if (av) return 'av' + av[1];
+    return '';
+  }
+  function guessTitle(url) {
+    try {
+      var path = url.split('?')[0].split('#')[0];
+      var last = path.substring(path.lastIndexOf('/') + 1);
+      last = decodeURIComponent(last);
+      return last.replace(/\.[a-z0-9]{2,5}$/i, '') || '一起看';
+    } catch (e) { return '一起看'; }
+  }
+  function addFilmRecord(r) {
+    if (!r || !r.title) return;
+    var key = djb2(r.title + '|' + C.todayStr());
+    if (S.recordedFilmKey === key) return;
+    S.recordedFilmKey = key;
+    var now = Date.now();
+    mutateState(function (s) {
+      return Object.assign({}, s, {
+        filmHistory: (s.filmHistory || []).concat([{
+          id: 'fh_' + key, title: r.title, url: r.url || '', date: C.todayStr(),
+          durationSec: Math.round((r.posMs || 0) / 1000), scores: {}, notes: {},
+          from: S.id.userId, ts: now, updatedAt: now, deleted: false
+        }]).slice(-90)
+      });
+    }, false);
+  }
+  function djb2(s) {
+    var h = 5381;
+    for (var i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+    return h.toString(16);
+  }
+  function filmStartUrl() {
+    var raw = val('filmUrl').trim();
+    if (!raw) { toast('先把视频直链粘贴进来'); return; }
+    var bv = parseBili(raw);
+    if (bv) { filmStartBili(bv, raw); return; }
+    if (!/^https?:\/\//i.test(raw)) { toast('链接需要以 http:// 或 https:// 开头'); return; }
+    if (/b23\.tv/i.test(raw) && !bv) { toast('b23.tv 短链需要 App 解析，或把完整视频链接（带 BV 号）粘进来', 3600); return; }
+    var title = guessTitle(raw);
+    var old = baseRoom();
+    var next = Object.assign({}, C.defaultRoom(), {
+      active: true, title: title, url: raw, kind: 'url', playing: false, posMs: 0, anchorTs: Date.now(),
+      speed: 1, version: (old.version || 0) + 1, actor: S.id.userId, updatedAt: Date.now()
+    });
+    S.state.filmRoom = next;
+    S.appliedVersion = next.version;
+    S.prevRoom = Object.assign({}, next);
+    S.tab = 2; S.movieBanner = ''; S.filmErr = ''; S.durSec = 0; S.recordedFilmKey = '';
+    S.keepNode = null; S.keepNodeKey = '';
+    persistState(); schedulePublish(60);
+    render();
+    sendRoom('movie_invite', title);
+    toast('🎬 影院开好啦，TA 会马上收到提醒');
+  }
+  function filmStartBili(bv, raw) {
+    var title = 'B站视频 ' + bv;
+    var old = baseRoom();
+    var next = Object.assign({}, C.defaultRoom(), {
+      active: true, title: title, url: raw || ('https://www.bilibili.com/video/' + bv), kind: 'bili', videoId: bv,
+      playing: false, posMs: 0, anchorTs: Date.now(), speed: 1,
+      version: (old.version || 0) + 1, actor: S.id.userId, updatedAt: Date.now()
+    });
+    S.state.filmRoom = next;
+    S.appliedVersion = next.version;
+    S.prevRoom = Object.assign({}, next);
+    S.tab = 2; S.movieBanner = ''; S.filmErr = '';
+    S.keepNode = null; S.keepNodeKey = '';
+    persistState(); schedulePublish(60);
+    render();
+    sendRoom('movie_invite', title);
+    toast('📺 已嵌入 B 站播放器（网页里无法控制 B 站播放，App 端可同步）', 3600);
+  }
+  function togglePlay() {
+    var r = S.state && S.state.filmRoom;
+    if (!r || !r.active) return;
+    if (r.kind === 'bili') { toast('网页里的 B 站播放器只能自己点播放/暂停，App 端可同步 💡', 3000); return; }
+    var v = $('filmVideo');
+    var now = Date.now();
+    var curMs = v && isFinite(v.currentTime) ? Math.round(v.currentTime * 1000) : Math.max(0, filmPosMs(r, now));
+    if (r.playing) filmOp(function (b) { return Object.assign({}, b, { playing: false, posMs: curMs }); });
+    else filmOp(function (b) { return Object.assign({}, b, { playing: true, posMs: curMs, anchorTs: now, ended: false }); });
+  }
+  function seekTo(ms) {
+    var r = S.state && S.state.filmRoom;
+    if (!r || !r.active) return;
+    if (r.kind === 'bili') { toast('网页无法控制 B 站播放进度'); return; }
+    filmOp(function (b) { return Object.assign({}, b, { posMs: Math.max(0, Math.round(ms)), anchorTs: Date.now(), ended: false }); });
+  }
+  var SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+  function cycleSpeed() {
+    var r = S.state && S.state.filmRoom;
+    if (!r || !r.active) return;
+    if (r.kind === 'bili') { toast('网页无法控制 B 站倍速'); return; }
+    var cur = r.speed || 1;
+    var i = SPEEDS.indexOf(cur);
+    var next = SPEEDS[(i + 1) % SPEEDS.length];
+    var v = $('filmVideo');
+    var now = Date.now();
+    var curMs = v && isFinite(v.currentTime) ? Math.round(v.currentTime * 1000) : Math.max(0, filmPosMs(r, now));
+    filmOp(function (b) { return Object.assign({}, b, { speed: next, posMs: curMs, anchorTs: now }); });
+    toast('⏩ 倍速 ' + next + 'x');
+  }
+  function filmLeave() {
+    var r = S.state && S.state.filmRoom;
+    if (!r || !r.active) return;
+    addFilmRecord(r);
+    var who = r.actor === S.id.userId ? '我' : nickOf(r.actor);
+    filmOp(function (b) { return Object.assign({}, b, { active: false, playing: false, posMs: 0, finishedBy: S.id.userId }); }, true);
+    S.cinemaFull = false; S.keepNode = null; S.keepNodeKey = ''; S.filmErr = '';
+    if (S.hls) { try { S.hls.destroy(); } catch (e) { } S.hls = null; }
+    toast('🎬 ' + (who === '我' ? '你' : who) + ' 结束了这次观影');
+    render();
+  }
+  function checkRoomChange() {
+    if (!S.state) return;
+    var r = S.state.filmRoom;
+    if (!r) return;
+    if (r.version === S.appliedVersion) return;
+    var old = S.prevRoom || (S.appliedVersion < 0 ? Object.assign({}, r) : C.defaultRoom());
+    S.appliedVersion = r.version;
+    S.prevRoom = Object.assign({}, r);
+    var mine = r.actor === S.id.userId;
+    var name = nickOf(r.actor);
+    if (!old.active && r.active) {
+      if (!mine) {
+        S.movieBanner = r.title || '一部电影';
+        toast('🎬 ' + name + ' 开始了《' + S.movieBanner + '》');
+        vibrate(150);
+        hearts(6);
+      }
+    } else if (old.active && r.active) {
+      if (!mine) {
+        if (old.playing !== r.playing) toast(r.playing ? '▶️ ' + name + ' 点了播放' : '⏸️ ' + name + ' 暂停了');
+        else if ((old.speed || 1) !== (r.speed || 1)) toast('⏩ ' + name + ' 把倍速调成 ' + r.speed + 'x');
+        else if (old.anchorTs !== r.anchorTs || Math.abs((old.posMs || 0) - (r.posMs || 0)) > 2000) toast('⏩ ' + name + ' 调整了进度');
+        if ((old.title || '') !== (r.title || '')) toast('🎬 ' + name + ' 换了影片：' + (r.title || ''));
+      }
+    } else if (old.active && !r.active) {
+      addFilmRecord(old);
+      if (!mine) toast('🎬 ' + name + ' 结束了观影');
+      S.cinemaFull = false; S.keepNode = null; S.keepNodeKey = ''; S.filmErr = '';
+      if (S.hls) { try { S.hls.destroy(); } catch (e) { } S.hls = null; }
+    }
+    scheduleRender();
+    applyFilmState(true);
+  }
+  function applyFilmState(force) {
+    var r = S.state && S.state.filmRoom;
+    if (!r || !r.active || r.kind !== 'url') return;
+    var v = $('filmVideo');
+    if (!v) return;
+    var target = Math.max(0, filmPosMs(r, Date.now())) / 1000;
+    if (force || (r.playing && Math.abs(v.currentTime - target) > 1.5)) {
+      try { v.currentTime = target; } catch (e) { }
+    }
+    try { v.playbackRate = Math.min(3, Math.max(0.25, r.speed || 1)); } catch (e) { }
+    if (r.playing) {
+      var p = v.play();
+      if (p && p.catch) p.catch(function () { });
+    } else { try { v.pause(); } catch (e) { } }
+  }
+  function mountVideo() {
+    var r = S.state && S.state.filmRoom;
+    if (!r || !r.active) return;
+    var slot = $('videoSlot');
+    if (!slot) return;
+    var key = videoKeyOf(r);
+    var keep = S.keepNode;
+    if (keep && S.keepNodeKey === key) {
+      slot.appendChild(keep);
+      if (r.kind === 'url') applyFilmState(true);
+      return;
+    }
+    if (keep) { try { keep.remove(); } catch (e) { } }
+    S.keepNode = null; S.keepNodeKey = '';
+    if (r.kind === 'bili') {
+      var f = document.createElement('iframe');
+      f.src = 'https://player.bilibili.com/player.html?bvid=' + encodeURIComponent(r.videoId || '') + '&page=1&high_quality=1&danmaku=0&autoplay=0';
+      f.setAttribute('allowfullscreen', 'true');
+      f.setAttribute('allow', 'autoplay; fullscreen; encrypted-media');
+      f.setAttribute('frameborder', '0');
+      f.setAttribute('scrolling', 'no');
+      slot.appendChild(f);
+      S.keepNode = f; S.keepNodeKey = key;
+      return;
+    }
+    var v = document.createElement('video');
+    v.id = 'filmVideo';
+    v.playsInline = true;
+    v.setAttribute('playsinline', '');
+    v.preload = 'auto';
+    v.controls = false;
+    slot.appendChild(v);
+    S.keepNode = v; S.keepNodeKey = key; S.videoKey = key;
+    v.addEventListener('error', function () {
+      S.filmErr = '视频加载失败：请确认是可直接播放的直链（mp4 / webm / m3u8）';
+      render();
+    });
+    v.addEventListener('loadedmetadata', function () {
+      if (isFinite(v.duration) && v.duration > 0) S.durSec = v.duration;
+      S.filmErr = '';
+      applyFilmState(true);
+      scheduleRender();
+    });
+    v.addEventListener('waiting', function () { if (S.space) sendRoom('buffering'); });
+    v.addEventListener('ended', function () {
+      var cur = S.state.filmRoom;
+      if (cur && cur.active && cur.playing) filmOp(function (b) { return Object.assign({}, b, { playing: false, posMs: 0, ended: true }); });
+    });
+    if (/\.m3u8(\?|#|$)/i.test(r.url || '')) {
+      var H = globalThis.Hls;
+      if (H && H.isSupported && H.isSupported()) {
+        try {
+          if (S.hls) { try { S.hls.destroy(); } catch (e) { } }
+          S.hls = new H();
+          S.hls.loadSource(r.url);
+          S.hls.attachMedia(v);
+          S.hls.on(H.Events && H.Events.ERROR ? H.Events.ERROR : 'hlsError', function (ev, data) {
+            if (data && data.fatal) { S.filmErr = 'm3u8 加载失败（可能是跨域/防盗链或网络问题）'; render(); }
+          });
+        } catch (e) { S.filmErr = 'm3u8 播放器初始化失败'; render(); }
+      } else {
+        S.filmErr = '当前浏览器不支持 m3u8（HLS），请改用 mp4 直链或使用 App';
+        render();
+      }
+    } else {
+      v.src = r.url;
+      try { v.load(); } catch (e) { }
+    }
+    applyFilmState(true);
+  }
+  function fmtTime(sec) {
+    sec = Math.max(0, Math.floor(sec || 0));
+    var h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    return (h ? h + ':' : '') + C.pad2(m) + ':' + C.pad2(s);
+  }
+  function renderDanmaku() {
+    var layer = $('danmakuLayer');
+    if (!layer) return;
+    var now = Date.now();
+    S.danmaku = S.danmaku.filter(function (d) { return now - d.ts < 25000; });
+    var live = S.danmaku.filter(function (d) { return now - d.ts < 6000; }).slice(-4);
+    layer.innerHTML = live.map(function (d) { return '<span>' + esc((d.from === S.id.userId ? '' : d.name + '：') + d.text) + '</span>'; }).join('');
+    var chat = $('danChat');
+    if (chat) {
+      chat.innerHTML = danChatHtml();
+      chat.scrollTop = chat.scrollHeight;
+    }
+  }
+  function danChatHtml() {
+    if (!S.danmaku.length) return '<div class="sysmsg">还没有人说话，来发第一条弹幕吧～</div>';
+    return S.danmaku.slice(-40).map(function (d) {
+      var me = d.from === S.id.userId;
+      return '<div class="bub ' + (me ? 'me' : 'ta') + '">' + esc(d.text) + '<div class="tm">' + esc(me ? '我' : d.name) + ' · ' + C.fmtDateTime(d.ts) + '</div></div>';
+    }).join('');
+  }
+  function toggleCtrl() {
+    S.ctrlVisible = !S.ctrlVisible;
+    S.lastTouch = Date.now();
+    applyCtrl();
+  }
+  function applyCtrl() {
+    var a = $('filmCtrl'), b = $('filmTop');
+    if (a) a.className = 'film-ctrl' + (S.ctrlVisible ? '' : ' hide');
+    if (b) b.className = 'film-top' + (S.ctrlVisible ? '' : ' hide');
+  }
+
+  /* ============================================================
+   *  渲染
+   * ============================================================ */
+  var renderTimer = 0;
+  function scheduleRender() {
+    if (renderTimer) return;
+    renderTimer = setTimeout(function () { renderTimer = 0; render(); }, 140);
+  }
+  function avatarHtml(av, cls) {
+    var c = 'avatar' + (cls ? ' ' + cls : '');
+    if (av && String(av).indexOf('p:') === 0) {
+      var u = S.urlCache[String(av).slice(2)];
+      if (u) return '<div class="' + c + '"><img src="' + u + '" alt=""></div>';
+    }
+    return '<div class="' + c + '">' + (C.AVATAR_EMOJI[av] || '🐰') + '</div>';
+  }
+  function connText() {
+    if (!S.conn) return S.connecting ? '正在连接网络…' : '网络已断开，点右上角刷新';
+    if (S.partnerOnline) return '💗 与 ' + nickOf(S.space.partnerId) + ' 在线同步中';
+    return '已联网 · TA 不在线（内容会自动补发）';
+  }
+  function msgPreview(m) {
+    if (!m) return '';
+    if (m.type === 'poke') return '想你一下 💗';
+    if (m.type === 'photo') return '📸 分享了一张照片';
+    if (m.type === 'film') return '🎬 ' + (m.text || '一起看片');
+    if (m.type === 'checkin') return '✅ 签到';
+    return m.text || '';
+  }
+  function weatherLine(lat, lon) {
+    var w = S.weather[weatherKey(lat, lon)];
+    if (!w) { fetchWeather(lat, lon); return '<span class="chip gray">天气…</span>'; }
+    var wi = weatherInfo(w.code);
+    return '<span class="chip acc">' + wi[0] + ' ' + w.t + '°C' + (wi[1] ? ' ' + wi[1] : '') + '</span>';
+  }
+  function nextAnnivInfo() {
+    var list = (S.state.anniversaries || []).map(function (a) { return { title: a.title, date: a.date, n: C.nextAnniversary(a.date) }; })
+      .filter(function (x) { return !!x.n; });
+    var since = S.state.meta && S.state.meta.togetherSince;
+    if (since && C.parseDate(since)) list.push({ title: '在一起纪念日', date: since, n: C.nextAnniversary(since) });
+    list.sort(function (a, b) { return a.n.days - b.n.days; });
+    return list[0] || null;
+  }
+
+  function render() {
+    if (!C || !$app) return;
+    var html = '';
+    if (S.view === 'main' && S.space && S.state) html = mainHtml();
+    else if (S.view === 'create') html = createHtml();
+    else if (S.view === 'invite') html = inviteHtml();
+    else if (S.view === 'join') html = joinHtml();
+    else if (S.view === 'join-wait') html = joinWaitHtml();
+    else if (S.view === 'bound') html = boundHtml();
+    else html = welcomeHtml();
+    $app.className = (S.view === 'main' && S.cinemaFull && S.state && S.state.filmRoom && S.state.filmRoom.active) ? 'no-pad' : '';
+    $app.innerHTML = html;
+    afterRender();
+  }
+  function afterRender() {
+    if (S.view === 'main' && S.tab === 2 && S.state && S.state.filmRoom && S.state.filmRoom.active) {
+      mountVideo();
+      renderDanmaku();
+    }
+    scrollChat();
+    updateClocks();
+    if (S.focusId) {
+      var el = $(S.focusId);
+      S.focusId = '';
+      if (el) { try { el.focus(); } catch (e) { } }
+    }
+  }
+
+  function welcomeHtml() {
+    return '<div class="welcome-hero">' +
+      '<div class="welcome-art">🐰💞🐱</div>' +
+      '<div class="big">OurSpace</div>' +
+      '<div class="sub mt6">两个人专属的小宇宙 · 异地也能一起看片、留照片、看同一片天空</div>' +
+      '</div>' +
+      '<div class="card"><div class="sec">✨ 我们能做的事</div>' +
+      '<div class="row wrap" style="gap:6px">' +
+      '<span class="chip">💗 想你一下</span><span class="chip sec">📸 照片墙</span><span class="chip acc">🎬 一起看片</span>' +
+      '<span class="chip ok">📍 位置共享</span><span class="chip gray">🎂 纪念日</span><span class="chip gray">💬 留言</span></div>' +
+      '<div class="small mt10">不用注册、不用服务器：内容先是端到端加密（AES-256-GCM），再经公共节点中转，只有你们俩能解开。网页版与 Android App 用同一套协议，数据实时互通。</div></div>' +
+      '<div class="mt14"><button class="btn" data-act="goto-create">💞 创建我们的空间</button></div>' +
+      '<div class="mt10"><button class="btn ghost" data-act="goto-join">🔑 我有邀请码，加入 TA 的空间</button></div>' +
+      '<div class="small mt14" style="text-align:center">一个人创建 → 把邀请码发给 TA → TA 输入邀请码绑定 → 就能一起用啦 💗</div>';
+  }
+  function createHtml() {
+    var av = (S.createDraft && S.createDraft.avatar) || 'bunny';
+    return '<div class="topbar"><button class="round-btn" data-act="back-welcome">←</button>' +
+      '<div class="grow"><div class="title">创建我们的空间</div><div class="sub">填好资料，马上生成邀请码</div></div></div>' +
+      '<div class="card">' +
+      '<label class="fld">选一个你的可爱头像</label><div class="avatar-pick">' +
+      Object.keys(C.AVATAR_EMOJI).map(function (k) {
+        return '<div class="a' + (av === k ? ' sel' : '') + '" data-act="pick-avatar" data-arg="' + k + '">' + C.AVATAR_EMOJI[k] + '</div>';
+      }).join('') + '</div>' +
+      '<label class="fld">你的昵称</label><input id="c-nick" maxlength="16" placeholder="比如：小星" value="' + esc(S.id.nickname || '') + '">' +
+      '<label class="fld">个性签名（可选）</label><input id="c-sig" maxlength="40" placeholder="一句话介绍自己" value="' + esc(S.id.signature || '') + '">' +
+      '</div>' +
+      '<div class="card">' +
+      '<label class="fld">给这个小空间起个名字</label><input id="c-space" maxlength="20" placeholder="我们的星河小屋" value="' + esc('我们的星河小屋') + '">' +
+      '<label class="fld">你们在一起的日子（可选）</label><input id="c-since" type="date">' +
+      '<div class="small mt6">这些信息只保存在你们两台设备上，全部端到端加密。</div>' +
+      '</div>' +
+      '<div class="mt14"><button class="btn" data-act="do-create">✨ 创建并生成邀请码</button></div>';
+  }
+  function inviteHtml() {
+    var code = S.space.inviteCode || '';
+    var reqs = S.inviteRequests || [];
+    var h = '<div class="topbar"><div class="grow"><div class="title">等 TA 进来 💌</div><div class="sub">' + esc(connText()) + '</div></div>' +
+      '<button class="round-btn" data-act="refresh">🔄</button></div>';
+    h += '<div class="ticket"><div class="small" style="opacity:.92">把这串邀请码 / 链接发给 TA</div>' +
+      '<div class="invite-code">' + esc(code) + '</div>' +
+      '<div class="small mt6" id="invCountdown"></div>' +
+      '<div class="row wrap mt10" style="justify-content:center">' +
+      '<button class="btn sm ghost" data-act="copy-code">复制邀请码</button>' +
+      '<button class="btn sm ghost" data-act="copy-invite-link">复制邀请链接</button>' +
+      '<button class="btn sm" data-act="share-code">分享</button>' +
+      '</div></div>';
+    h += '<div class="card"><div class="sec">📮 绑定申请</div>' +
+      (reqs.length ? reqs.map(function (r) {
+        return '<div class="row top" style="padding:6px 0">' + avatarHtml(r.avatar || 'bunny') +
+          '<div class="grow"><div style="font-weight:800;font-size:14px">' + esc(r.nickname || 'TA') + '</div>' +
+          '<div class="small">' + esc(r.signature || '想加入你的小空间') + '</div></div>' +
+          '<button class="btn sm" data-act="approve" data-arg="' + esc(r.userId) + '">同意</button>' +
+          '<button class="btn sm plain" data-act="reject" data-arg="' + esc(r.userId) + '">拒绝</button></div>';
+      }).join('') : '<div class="muted">还没有人申请。TA 在另一台设备的 OurSpace（网页或 App）里输入邀请码后，这里会立刻弹出申请，点「同意」就绑定啦。</div>') +
+      '</div>';
+    h += '<div class="card"><div class="sec">💡 小提示</div><div class="small">· 邀请码 24 小时有效，可随时「换一个」<br>· 一次只能绑定一个人，绑定后邀请码自动失效<br>· 不用同时在线：TA 的申请会在你打开页面时自动收到</div>' +
+      '<div class="row wrap mt10"><button class="btn sm plain" data-act="regen-invite">换一个邀请码</button><button class="btn sm plain" data-act="revoke-invite">撤销邀请</button></div></div>';
+    h += '<div class="mt14"><button class="btn" data-act="enter-space">先进入我的空间看看 →</button></div>';
+    return h;
+  }
+  function joinHtml() {
+    return '<div class="topbar"><button class="round-btn" data-act="back-welcome">←</button>' +
+      '<div class="grow"><div class="title">输入邀请码</div><div class="sub">向 TA 要那串 8 位邀请码</div></div></div>' +
+      '<div class="card">' +
+      (S.joinMsg ? '<div class="chip" style="margin-bottom:8px">' + esc(S.joinMsg) + '</div>' : '') +
+      '<label class="fld">邀请码（例如 ABCD-EFGH）</label>' +
+      '<input id="joinCodeInput" placeholder="ABCD-EFGH" maxlength="12" autocapitalize="characters" value="' + esc(S.joinCodeDraft || '') + '" style="text-align:center;font-size:20px;letter-spacing:3px;font-weight:800">' +
+      '<label class="fld">你的昵称（TA 会看到）</label><input id="j-nick" maxlength="16" placeholder="比如：小星" value="' + esc(S.id.nickname || '') + '">' +
+      '<div class="mt14"><button class="btn" data-act="do-join">🔑 发送绑定申请</button></div>' +
+      '<div class="small mt10">TA 那边会弹出「绑定申请」，点「同意」后你们就绑定了；绑定后数据实时互通 💗</div>' +
+      '</div>';
+  }
+  function joinWaitHtml() {
+    return '<div class="welcome-hero"><div class="welcome-art"><span class="spin">💌</span></div>' +
+      '<div class="big" style="font-size:22px">已发送绑定申请</div>' +
+      '<div class="sub mt6">' + (S.conn ? '等待对方点「同意」…' : '正在连接网络…') + '</div></div>' +
+      '<div class="card"><div class="small">· 邀请码：<b>' + esc((S.join && S.join.code) || '') + '</b><br>' +
+      '· ' + (S.conn ? '已连上网络，每 5 秒自动重发一次申请' : '连上网络后会自动重发申请') + '<br>' +
+      '· 请让 TA 在自己的 OurSpace（网页或 App）里保持邀请码页面打开并点「同意」<br>' +
+      '· 长时间没反应？让 TA「换一个」邀请码，再回来重新输入</div>' +
+      '<div class="mt14"><button class="btn ghost" data-act="cancel-join">取消</button></div></div>';
+  }
+  function boundHtml() {
+    var pp = partnerOf();
+    return '<div class="welcome-hero"><div class="welcome-art">🎉💞</div>' +
+      '<div class="big" style="font-size:24px">绑定成功啦！</div>' +
+      '<div class="sub mt6">你和 ' + esc(pp ? (pp.nickname || 'TA') : 'TA') + ' 的小宇宙已经联通 💗</div></div>' +
+      '<div class="card" style="text-align:center"><div class="row" style="justify-content:center;gap:18px">' +
+      avatarHtml(S.id.avatar, 'lg') + '<span style="font-size:22px">💞</span>' + avatarHtml(pp && pp.avatar, 'lg') + '</div>' +
+      '<div class="small mt10">接下来能做的事：照片墙 · 一起看片 · 位置共享 · 纪念日 · 留言</div></div>' +
+      '<div class="mt14"><button class="btn" data-act="enter-main">进入我们的空间 →</button></div>';
+  }
+
+  var TAB_META = [['🏠', '首页'], ['📍', '足迹'], ['🎬', '影院'], ['📸', '回忆'], ['💞', '我们']];
+  function navHtml() {
+    return '<div class="nav">' + TAB_META.map(function (t, i) {
+      return '<div class="it' + (S.tab === i ? ' on' : '') + '" data-act="tab" data-arg="' + i + '"><span class="e">' + t[0] + '</span><span class="l">' + t[1] + '</span></div>';
+    }).join('') + '</div>';
+  }
+  function topbarHtml() {
+    var meta = S.state.meta || {};
+    var title = S.tab === 0 ? (meta.spaceName || '我们的星河小屋') : TAB_META[S.tab][1];
+    return '<div class="topbar">' +
+      '<div class="grow"><div class="title">' + esc(title) + '</div><div class="sub">' + esc(connText()) + '</div></div>' +
+      '<button class="round-btn" data-act="open-chat">💬</button>' +
+      '<button class="round-btn" data-act="refresh">🔄</button>' +
+      '</div>';
+  }
+  function mainHtml() {
+    var r = S.state.filmRoom;
+    if (S.cinemaFull && S.tab === 2 && r && r.active) {
+      return cinemaFullHtml() + (S.modal ? modalHtml() : '');
+    }
+    if (S.chatOpen) return chatHtml() + (S.modal ? modalHtml() : '');
+    var body;
+    if (S.tab === 0) body = homeTabHtml();
+    else if (S.tab === 1) body = footprintTabHtml();
+    else if (S.tab === 2) body = cinemaTabHtml();
+    else if (S.tab === 3) body = memoriesTabHtml();
+    else body = usTabHtml();
+    var banner = '';
+    if (r && r.active && S.tab !== 2) banner = '<div class="banner" data-act="film-enter">🎬 《' + esc(r.title || '一起看') + '》正在播放，点我去影院</div>';
+    else if (S.tab !== 4 && !S.space.partnerId) banner = '<div class="banner" data-act="tab" data-arg="4">💌 还没绑定另一半，点我把邀请码发给 TA</div>';
+    return topbarHtml() + body + banner + navHtml() + (S.modal ? modalHtml() : '');
+  }
+
+  function homeTabHtml() {
+    var st = S.state, meta = st.meta || {};
+    var days = C.daysSince(meta.togetherSince);
+    var nextMeet = C.daysUntil(meta.nextMeet);
+    var ann = nextAnnivInfo();
+    var pid = S.space.partnerId;
+    var pp = partnerOf();
+    var prs = S.partnerPresence || {};
+    var pOnline = S.partnerOnline;
+    var pName = pp ? (pp.nickname || 'TA') : '还没有绑定另一半';
+    var ptz = (pOnline && prs.tz) || (pp && pp.tz) || '';
+    var myTz = C.tzId();
+    var me = profileOf(S.id.userId) || myProfile();
+    var myStat = C.statusOf(me.status || 'online', me.statusText || '');
+    var pStat = C.statusOf(pOnline ? (prs.status || (pp && pp.status) || 'online') : ((pp && pp.status) || 'online'),
+      pOnline ? (prs.statusText || (pp && pp.statusText) || '') : ((pp && pp.statusText) || ''));
+    var today = C.todayStr();
+    var cks = (st.checkins || []).filter(function (c) { return c.date === today; });
+    var iChecked = cks.some(function (c) { return c.userId === S.id.userId; });
+    var pChecked = cks.some(function (c) { return c.userId === pid; });
+    var msgs = (st.messages || []).slice(-3);
+    var myHour = C.hourInZone(myTz), pHour = ptz ? C.hourInZone(ptz) : 12;
+    var myNight = myHour < 6 || myHour >= 22, pNight = pHour < 6 || pHour >= 22;
+    var h = '';
+    h += '<div class="hero">' +
+      '<div class="small" style="color:#fff;opacity:.92">' + (meta.togetherSince ? '我们已经在一起' : '在一起的日子') + '</div>' +
+      '<div class="days">' + (days != null && days >= 0 ? days : '♡') + '<span style="font-size:18px"> 天</span></div>' +
+      '<div class="row mt10">' +
+      '<div class="pill" data-act="' + (ann ? 'tab' : 'open-modal') + '" data-arg="' + (ann ? '3' : 'meta') + '">' + (ann ? ('🎂 ' + esc(ann.title) + ' · ' + (ann.n.days === 0 ? '今天' : ann.n.days + ' 天后')) : '🎂 添加纪念日') + '</div>' +
+      '<div class="pill" data-act="open-modal" data-arg="meta">' + (nextMeet != null ? (nextMeet >= 0 ? '✈️ 还有 ' + nextMeet + ' 天见' : '✈️ 见面日已过') : '✈️ 设置见面日') + '</div>' +
+      '</div></div>';
+    h += '<div class="clocks mt10">' +
+      '<div class="clock' + (myNight ? ' night' : '') + '"><div class="row">' + avatarHtml(S.id.avatar, 'sm') +
+      '<div class="grow"><div class="small">我' + (S.city ? ' · ' + esc(S.city) : '') + '</div></div></div>' +
+      '<div class="t" id="myClock">--:--:--</div><div class="small" id="myDate"></div></div>' +
+      '<div class="clock' + (pNight ? ' night' : '') + '"><div class="row">' + avatarHtml(pp && pp.avatar, 'sm') +
+      '<div class="grow"><div class="small">' + esc(pName) + (pp && pp.city ? ' · ' + esc(pp.city) : '') + '</div></div></div>' +
+      '<div class="t" id="partnerClock">--:--:--</div><div class="small" id="partnerDate"></div></div>' +
+      '</div>';
+    h += '<div class="card click" data-act="open-modal" data-arg="status"><div class="row">' + avatarHtml(pp && pp.avatar) +
+      '<div class="grow"><div style="font-weight:800;font-size:15px">' + esc(pName) + '</div>' +
+      '<div class="small">' + (pp ? (pOnline ? '在线 · ' + pStat.emoji + ' ' + esc(pStat.label) : '不在线 · 上次状态 ' + pStat.emoji + ' ' + esc(pStat.label)) : '把邀请码发给 TA，绑定后就能看到对方的状态') + '</div></div>' +
+      '<span class="chip tap">' + myStat.emoji + ' 我的状态</span></div>' +
+      (pp && pp.signature ? '<div class="muted mt6">「' + esc(pp.signature) + '」</div>' : '') + '</div>';
+    var quick = [
+      ['💗', '想你', '点一下告诉 TA', 'poke', ''],
+      ['✅', iChecked ? '已签到' : '签到', pChecked ? 'TA 也签了' : '今天也想你', 'checkin', ''],
+      ['💬', '留言', (st.messages || []).length + ' 条', 'open-chat', ''],
+      ['🎬', '一起看片', (st.filmRoom && st.filmRoom.active) ? '观影中' : '马上开播', 'tab', '2'],
+      ['📸', '照片墙', (st.photos || []).length + ' 张', 'tab', '3'],
+      ['📍', '足迹', S.city || '共享位置', 'tab', '1']
+    ];
+    h += '<div class="quick mt10">' + quick.map(function (q) {
+      return '<div class="q" data-act="' + q[3] + '"' + (q[4] ? ' data-arg="' + q[4] + '"' : '') + '>' +
+        '<div class="ic">' + q[0] + '</div><div class="nm">' + q[1] + '</div><div class="ds">' + esc(q[2]) + '</div></div>';
+    }).join('') + '</div>';
+    if (msgs.length) {
+      h += '<div class="card click" data-act="open-chat"><div class="sec">💬 最近的话 <span class="grow"></span><span class="small">查看全部 ›</span></div>' +
+        msgs.map(function (m) {
+          return '<div class="row" style="padding:3px 0"><span class="chip' + (m.from === S.id.userId ? '' : ' sec') + '">' + esc(nickOf(m.from)) + '</span>' +
+            '<div class="small grow" style="color:var(--text)">' + esc(msgPreview(m)) + '</div>' +
+            '<div class="small">' + esc(C.relTime(m.ts)) + '</div></div>';
+        }).join('') + '</div>';
+    }
+    return h;
+  }
+
+  function footprintTabHtml() {
+    var st = S.state, pid = S.space.partnerId;
+    var pp = partnerOf();
+    var pName = pp ? (pp.nickname || 'TA') : 'TA';
+    var mine = activeLocation(S.id.userId);
+    var theirs = pid ? activeLocation(pid) : null;
+    var h = '';
+    h += '<div class="card"><div class="sec">📍 我的位置</div>';
+    if (mine) {
+      h += '<div class="row"><div class="grow"><div style="font-weight:800">' + esc(mine.point.city || S.city || '已共享') + '</div>' +
+        '<div class="small">' + esc(mine.point.lat.toFixed(4) + ', ' + mine.point.lon.toFixed(4)) + ' · 更新于 ' + esc(C.relTime(mine.updatedAt)) + '</div></div>' +
+        weatherLine(mine.point.lat, mine.point.lon) + '</div>' +
+        '<div class="row wrap mt10"><button class="btn sm ghost" data-act="share-loc">🔄 更新位置</button>' +
+        '<button class="btn sm plain" data-act="stop-loc">停止共享</button>' +
+        '<button class="btn sm plain" data-act="add-place">⭐ 收藏此地点</button></div>';
+    } else {
+      h += '<div class="muted">还没有共享位置。点下面按钮并允许浏览器定位，就会把位置告诉 TA（一次共享 24 小时有效，可随时停止）。</div>' +
+        '<div class="mt10"><button class="btn" data-act="share-loc">📍 分享我的位置</button></div>';
+    }
+    h += '</div>';
+    h += '<div class="card"><div class="sec">💗 ' + esc(pName) + ' 的位置</div>';
+    if (!pid) {
+      h += '<div class="muted">还没有绑定另一半，绑定后才能看到 TA 的位置。</div>';
+    } else if (theirs) {
+      var dist = mine ? C.haversineKm(mine.point.lat, mine.point.lon, theirs.point.lat, theirs.point.lon) : null;
+      h += '<div class="row"><div class="grow"><div style="font-weight:800">' + esc(theirs.point.city || (pp && pp.city) || 'TA 的位置') + '</div>' +
+        '<div class="small">' + esc(theirs.point.lat.toFixed(4) + ', ' + theirs.point.lon.toFixed(4)) + ' · 更新于 ' + esc(C.relTime(theirs.updatedAt)) + '</div></div>' +
+        weatherLine(theirs.point.lat, theirs.point.lon) + '</div>';
+      if (dist != null) {
+        h += '<div class="hero mt10" style="padding:14px"><div class="small" style="opacity:.9">我们现在的距离</div>' +
+          '<div class="days" style="font-size:34px">' + (dist < 1 ? Math.round(dist * 1000) + ' 米' : dist.toFixed(1) + ' 公里') + '</div>' +
+          '<div class="small" style="opacity:.9">' + (dist < 1 ? '就在身边呀 🥰' : '每一公里都在想你呢') + '</div></div>';
+      }
+      h += '<div class="small mt6">位置由对方主动共享，只有你们两个人能看到并解密。</div>';
+    } else {
+      h += '<div class="muted">TA 还没有共享位置（或已过期）。让对方在「足迹」里点一下「分享我的位置」就能看到啦。</div>';
+    }
+    h += '</div>';
+    var places = (st.places || []).slice().sort(function (a, b) { return (b.ts || 0) - (a.ts || 0); });
+    h += '<div class="card"><div class="sec">⭐ 我们的地点 <span class="grow"></span><button class="chip tap" data-act="add-place">＋ 收藏</button></div>';
+    h += places.length ? places.map(function (p) {
+      return '<div class="row" style="padding:6px 0"><div class="grow">' +
+        '<div style="font-weight:700;font-size:13px">' + esc(p.name) + '</div>' +
+        '<div class="small">' + esc(p.category || '') + (p.date ? ' · ' + esc(p.date) : '') + (p.note ? ' · ' + esc(p.note) : '') + '</div></div>' +
+        '<span class="chip gray" data-act="del-place" data-arg="' + esc(p.id) + '">删除</span></div>';
+    }).join('') : '<div class="muted">还没有收藏地点。去过的地方点「＋ 收藏」记下来吧～</div>';
+    h += '</div>';
+    return h;
+  }
+
+  function currentSec() {
+    var v = $('filmVideo');
+    if (v && isFinite(v.currentTime)) return v.currentTime;
+    var r = S.state.filmRoom;
+    return Math.max(0, filmPosMs(r, Date.now())) / 1000;
+  }
+  function filmStatusText() {
+    var r = S.state.filmRoom;
+    if (!r || !r.active) return '';
+    var who = r.actor === S.id.userId ? '我' : nickOf(r.actor);
+    var s = (r.playing ? '▶︎ ' + who + ' 正在播放' : '⏸︎ 已暂停') + ' · ' + (r.speed || 1) + 'x';
+    if (!S.partnerOnline) s += ' · TA 不在线';
+    return s;
+  }
+  function cinemaLandingHtml() {
+    var hist = (S.state.filmHistory || []).slice().reverse().slice(0, 8);
+    var h = '<div class="card"><div class="sec">🎬 一起看（网页版）</div>' +
+      '<label class="fld">视频直链（mp4 / webm / m3u8）</label>' +
+      '<input id="filmUrl" placeholder="https://example.com/movie.mp4">' +
+      '<div class="mt10"><button class="btn" data-act="film-start-url">▶️ 开始一起看</button></div>' +
+      '<div class="small mt6">点开始后 TA 会收到「电影开始啦」提醒；进度 / 暂停 / 倍速双方同步，谁都能控制。需要是能直接播放的视频直链。</div></div>' +
+      '<div class="card"><div class="sec">📺 B 站视频</div>' +
+      '<input id="filmBili" placeholder="粘贴 B 站视频链接或 BV 号，例如 BV1JJ4m1J74S">' +
+      '<div class="mt10"><button class="btn ghost" data-act="film-start-bili">🅱️ 嵌入 B 站播放</button></div>' +
+      '<div class="small mt6">网页版只能嵌入播放（读不到 B 站播放器进度，所以不能同步控制）；b23.tv 短链请用 App 解析，App 支持同步播放 B 站视频 🎬</div></div>';
+    if (hist.length) {
+      h += '<div class="card"><div class="sec">🕰️ 一起看过的</div>' + hist.map(function (f) {
+        return '<div class="list-row"><span class="ic">🎞️</span><div class="grow">' +
+          '<div style="font-weight:700;font-size:13px">' + esc(f.title || '视频') + '</div>' +
+          '<div class="small">' + esc(f.date || '') + ' · ' + esc(nickOf(f.from)) + '</div></div></div>';
+      }).join('') + '</div>';
+    }
+    return h;
+  }
+  function cinemaTabHtml() {
+    var r = S.state.filmRoom;
+    if (r && r.active) return cinemaRoomHtml();
+    return cinemaLandingHtml();
+  }
+  function cinemaRoomHtml() {
+    var r = S.state.filmRoom;
+    var name = nickOf(S.space.partnerId);
+    return '<div class="topbar">' +
+      '<button class="round-btn" data-act="film-leave">🔙</button>' +
+      '<div class="grow"><div class="title" style="font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(r.title || '一起看') + '</div>' +
+      '<div class="sub" id="filmStatus">' + esc(filmStatusText()) + '</div></div>' +
+      '<button class="round-btn" data-act="film-full">⛶</button></div>' +
+      '<div class="video-box"><div id="videoSlot" style="position:absolute;inset:0"></div>' +
+      '<div class="danmaku" id="danmakuLayer"></div>' +
+      (S.filmErr ? '<div class="video-overlay">' + esc(S.filmErr) + '</div>' : '') +
+      '<div class="video-overlay hidden" id="bufOverlay" style="background:rgba(26,20,40,.5)">⏳ ' + esc(name) + ' 正在缓冲…</div>' +
+      '</div>' +
+      '<div class="card tight mt10"><div class="row">' +
+      '<button class="round-btn" data-act="film-play" id="filmPlayBtn">' + (r.playing ? '⏸️' : '▶️') + '</button>' +
+      '<button class="round-btn" data-act="film-back">⏪</button>' +
+      '<button class="round-btn" data-act="film-fwd">⏩</button>' +
+      '<div class="grow"><input type="range" id="filmRange" min="0" max="' + Math.max(1, Math.round(S.durSec || 1)) + '" value="0" step="1">' +
+      '<div class="small" id="filmTime">0:00 / ' + fmtTime(S.durSec || 0) + '</div></div>' +
+      '<button class="chip sec tap" data-act="film-speed" id="filmSpeedBtn">' + (r.speed || 1) + 'x</button>' +
+      '</div>' +
+      (r.kind === 'bili' ? '<div class="small mt10">💡 网页里的 B 站播放器只能你手动点播放；想要「一点开始、对方实时同步」，请用 Android App 🎬</div>' : '') +
+      '</div>' +
+      '<div class="card"><div class="sec">💬 一起吐槽（弹幕）</div>' +
+      '<div class="chat-wrap" id="danChat" style="max-height:180px;overflow-y:auto">' + danChatHtml() + '</div>' +
+      '<div class="row mt10"><input id="filmChatInput" placeholder="说点什么…" value="' + esc(S.filmDraft || '') + '">' +
+      '<button class="btn sm" data-act="send-danmaku">发送</button></div></div>' +
+      '<div class="row wrap mt10" style="justify-content:center">' +
+      '<button class="btn sm ghost" data-act="poke">💗 想你</button>' +
+      '<button class="btn sm ghost" data-act="film-leave">结束观影</button></div>';
+  }
+  function cinemaFullHtml() {
+    var r = S.state.filmRoom;
+    var hide = S.ctrlVisible ? '' : ' hide';
+    return '<div class="film-full" id="filmFull">' +
+      '<div id="videoSlot" style="position:absolute;inset:0"></div>' +
+      '<div class="danmaku" id="danmakuLayer"></div>' +
+      (S.filmErr ? '<div class="video-overlay" style="position:absolute;inset:0">' + esc(S.filmErr) + '</div>' : '') +
+      '<div class="film-top' + hide + '" id="filmTop">' +
+      '<button class="round-btn" data-act="film-exit-full">↙</button>' +
+      '<div class="grow" style="color:#fff;font-size:13px;font-weight:800;text-shadow:0 1px 4px rgba(0,0,0,.6);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(r.title || '一起看') + '</div>' +
+      '<button class="round-btn" data-act="film-leave">✖</button></div>' +
+      '<div class="film-ctrl' + hide + '" id="filmCtrl"><div class="bar">' +
+      '<input type="range" id="filmRange" min="0" max="' + Math.max(1, Math.round(S.durSec || 1)) + '" value="0" step="1">' +
+      '<div class="row" style="color:#fff;margin-top:8px">' +
+      '<button class="round-btn" data-act="film-play" id="filmPlayBtn">' + (r.playing ? '⏸️' : '▶️') + '</button>' +
+      '<button class="round-btn" data-act="film-back">⏪</button>' +
+      '<button class="round-btn" data-act="film-fwd">⏩</button>' +
+      '<div class="small grow" id="filmTime" style="color:#fff">0:00 / ' + fmtTime(S.durSec || 0) + '</div>' +
+      '<button class="chip acc tap" data-act="film-speed" id="filmSpeedBtn">' + (r.speed || 1) + 'x</button>' +
+      '</div></div></div>' +
+      '<div class="small" id="filmStatus" style="display:none"></div>' +
+      '<div class="small" id="bufOverlay" style="display:none"></div>' +
+      '</div>';
+  }
+
+  function memoriesTabHtml() {
+    var st = S.state;
+    var photos = (st.photos || []).slice().sort(function (a, b) { return (b.ts || 0) - (a.ts || 0); });
+    var annivs = (st.anniversaries || []).slice().sort(function (a, b) { return String(a.date || '').localeCompare(String(b.date || '')); });
+    var h = '<input type="file" id="photoInput" accept="image/*" multiple class="hidden">';
+    h += '<div class="card"><div class="sec">📸 照片墙 <span class="grow"></span><button class="chip tap" data-act="pick-photos">＋ 添加照片</button></div>';
+    if (photos.length) {
+      h += '<div class="wall">' + photos.map(function (p) {
+        var u = S.urlCache[p.id];
+        var pr = S.blobProgress[p.id];
+        var tip = u ? '' : (pr != null ? '接收中 ' + Math.round(pr * 100) + '%' : '同步中…');
+        return '<div class="polaroid" data-act="photo-open" data-arg="' + esc(p.id) + '">' +
+          '<div class="ph">' + (u ? '<img src="' + u + '" alt="">' : esc(tip)) + '</div>' +
+          '<div class="cap">' + esc(p.title || '我们的瞬间') + '</div>' +
+          '<div class="dt">' + esc(p.takenDate || C.fmtDateTime(p.ts || 0)) + '</div>' +
+          (p.from === S.id.userId ? '<span class="ta-tag">我</span>' : '') + '</div>';
+      }).join('') + '</div>';
+    } else {
+      h += '<div class="muted">还没有照片。点右上角「＋ 添加照片」，图片会压缩后加密传给 TA，双方照片墙自动同步。</div>';
+    }
+    h += '</div>';
+    h += '<div class="card"><div class="sec">🎂 纪念日 <span class="grow"></span><button class="chip tap" data-act="open-modal" data-arg="anniv">＋ 添加</button></div>';
+    h += annivs.length ? annivs.map(function (a) {
+      var info = '';
+      if (a.yearly === false) {
+        var dd = C.daysUntil(a.date);
+        info = dd == null ? '' : (dd >= 0 ? '还有 ' + dd + ' 天' : '已过 ' + (-dd) + ' 天');
+      } else {
+        var x = C.nextAnniversary(a.date);
+        info = x ? (x.days === 0 ? '就是今天 🎉' : x.days + ' 天后 · 第 ' + x.nth + ' 次') : '';
+      }
+      return '<div class="row" style="padding:6px 0"><span class="ic">🎊</span><div class="grow">' +
+        '<div style="font-weight:700;font-size:13px">' + esc(a.title) + '</div>' +
+        '<div class="small">' + esc(a.date) + (info ? ' · ' + esc(info) : '') + '</div></div>' +
+        '<span class="chip gray" data-act="del-anniv" data-arg="' + esc(a.id) + '">删除</span></div>';
+    }).join('') : '<div class="muted">添加属于你们的纪念日，首页会显示最近的倒计时。</div>';
+    h += '</div>';
+    h += '<div class="card"><div class="sec">🕰️ 我们的时间轴</div>' + timelineHtml() + '</div>';
+    return h;
+  }
+  function timelineHtml() {
+    var st = S.state;
+    var items = [];
+    if (st.meta && st.meta.togetherSince && C.parseDate(st.meta.togetherSince)) {
+      items.push({ ts: C.parseDate(st.meta.togetherSince).getTime(), icon: '💞', title: '我们在一起啦', sub: st.meta.togetherSince });
+    }
+    (st.events || []).forEach(function (e) { items.push({ ts: e.ts || 0, icon: '✨', title: e.title || '小事件', sub: e.note || '' }); });
+    (st.photos || []).forEach(function (p) { items.push({ ts: p.ts || 0, icon: '📸', title: p.title || '一张照片', sub: p.takenDate || '' }); });
+    (st.filmHistory || []).forEach(function (f) { items.push({ ts: f.ts || 0, icon: '🎬', title: '一起看了《' + (f.title || '视频') + '》', sub: f.date || '' }); });
+    (st.checkins || []).slice(-14).forEach(function (c) { items.push({ ts: c.ts || 0, icon: '✅', title: nickOf(c.userId) + ' 签到', sub: c.date || '' }); });
+    items.sort(function (a, b) { return (b.ts || 0) - (a.ts || 0); });
+    items = items.slice(0, 20);
+    if (!items.length) return '<div class="muted">还没有记录。</div>';
+    return items.map(function (it) {
+      return '<div class="tl-item"><div class="tl-dot">' + it.icon + '</div><div class="tl-card">' +
+        '<div style="font-weight:700;font-size:13px">' + esc(it.title) + '</div>' +
+        '<div class="small">' + esc(it.sub || (it.ts ? C.fmtDateTime(it.ts) : '')) + '</div></div></div>';
+    }).join('');
+  }
+
+  function usTabHtml() {
+    var st = S.state, pid = S.space.partnerId;
+    var me = profileOf(S.id.userId) || myProfile();
+    var pp = partnerOf();
+    var meta = st.meta || {};
+    var pName = pp ? (pp.nickname || 'TA') : '尚未绑定';
+    var st1 = C.statusOf(me.status || 'online', me.statusText || '');
+    var h = '';
+    h += '<div class="card"><div class="sec">💗 我们俩</div>' +
+      '<div class="row">' + avatarHtml(me.avatar, 'lg') +
+      '<div class="grow"><div style="font-weight:900;font-size:16px">' + esc(me.nickname || S.id.nickname || '我') + '</div>' +
+      '<div class="small">' + esc(st1.emoji + ' ' + st1.label) + (me.city ? ' · ' + esc(me.city) : '') + '</div></div>' +
+      '<button class="chip tap" data-act="open-modal" data-arg="profile">✏️ 编辑</button></div>' +
+      (me.signature ? '<div class="muted mt6">「' + esc(me.signature) + '」</div>' : '') +
+      '<div class="row mt10" style="justify-content:center;font-size:20px">💞</div>' +
+      '<div class="row">' + avatarHtml(pp && pp.avatar, 'lg') +
+      '<div class="grow"><div style="font-weight:900;font-size:16px">' + esc(pName) + '</div>' +
+      '<div class="small">' + (pp ? ((S.partnerOnline ? '在线' : '不在线') + (pp.city ? ' · ' + esc(pp.city) : '')) : '把邀请码发给 TA 就能在一起啦') + '</div></div>' +
+      (pp ? '<span class="chip ok">已绑定</span>' : '') + '</div>' +
+      (pp && pp.signature ? '<div class="muted mt6">「' + esc(pp.signature) + '」</div>' : '') + '</div>';
+    if (!pid && S.space.inviteActive && S.space.inviteCode) {
+      h += '<div class="card"><div class="sec">💌 邀请 TA 进来</div>' +
+        '<div class="ticket" style="margin-top:0"><div class="small" style="opacity:.92">把这串邀请码发给 TA</div>' +
+        '<div class="invite-code">' + esc(S.space.inviteCode) + '</div>' +
+        '<div class="small mt6" id="invCountdown"></div></div>' +
+        '<div class="row wrap mt10"><button class="btn sm ghost" data-act="copy-code">复制邀请码</button>' +
+        '<button class="btn sm ghost" data-act="copy-invite-link">复制邀请链接</button>' +
+        '<button class="btn sm" data-act="share-code">分享给 TA</button></div>' +
+        '<div class="row wrap mt10"><button class="btn sm plain" data-act="regen-invite">换一个</button>' +
+        '<button class="btn sm plain" data-act="revoke-invite">撤销邀请</button></div></div>';
+    }
+    if (!pid && S.inviteRequests && S.inviteRequests.length) {
+      h += '<div class="card"><div class="sec">📮 绑定申请</div>' + S.inviteRequests.map(function (r) {
+        return '<div class="row top" style="padding:6px 0">' + avatarHtml(r.avatar || 'bunny') +
+          '<div class="grow"><div style="font-weight:800;font-size:14px">' + esc(r.nickname || 'TA') + '</div>' +
+          '<div class="small">' + esc(r.signature || '想加入你的小空间') + '</div></div>' +
+          '<button class="btn sm" data-act="approve" data-arg="' + esc(r.userId) + '">同意</button>' +
+          '<button class="btn sm plain" data-act="reject" data-arg="' + esc(r.userId) + '">拒绝</button></div>';
+      }).join('') + '</div>';
+    }
+    h += '<div class="card"><div class="sec">🏠 我们的空间 <span class="grow"></span><button class="chip tap" data-act="open-modal" data-arg="meta">✏️ 编辑</button></div>' +
+      '<div class="muted">' + esc(meta.spaceName || '我们的星河小屋') +
+      '<br>在一起：' + esc(meta.togetherSince || '未设置') +
+      '<br>' + (meta.nextMeet ? ('下次见面：' + esc(meta.nextMeet)) : '尚未设置见面日') +
+      '<br>空间 ID：' + esc((S.space.spaceId || '').slice(0, 10)) + '…</div></div>';
+    h += '<div class="card"><div class="sec">🧰 更多</div>' +
+      '<div class="list-row" data-act="open-modal" data-arg="status"><span class="ic">💭</span><div class="grow">' +
+      '<div style="font-weight:700;font-size:13px">我的状态</div><div class="small">让 TA 知道你正在做什么</div></div><span class="small">›</span></div>' +
+      '<div class="list-row" data-act="export-data"><span class="ic">📦</span><div class="grow">' +
+      '<div style="font-weight:700;font-size:13px">导出数据</div><div class="small">把空间内容存成 JSON 文件备份</div></div><span class="small">›</span></div>' +
+      (pid ? '<div class="list-row" data-act="open-modal" data-arg="unbind"><span class="ic">💔</span><div class="grow">' +
+        '<div style="font-weight:700;font-size:13px">解除绑定</div><div class="small">清空本机数据并离开这个空间</div></div><span class="small">›</span></div>' : '') +
+      '</div>';
+    h += '<div class="card"><div class="sec">📱 关于网页版</div><div class="small">' +
+      'OurSpace 网页版（PWA）· 与 Android App 数据互通<br>' +
+      '· 全部内容在本地端到端加密，服务器只中转密文<br>' +
+      '· 网页版暂不支持：本地视频「实时同看」（App 里点开始，对方实时流式接收）· B 站视频同步控制（App 支持）<br>' +
+      '· 想当 App 用？浏览器菜单里选「添加到主屏幕」<br>' +
+      '· 两边都装 App 体验更完整，网页版随时可以打开查看 💗</div></div>';
+    return h;
+  }
+
+  function chatHtml() {
+    var name = nickOf(S.space.partnerId);
+    var msgs = S.state.messages || [];
+    return '<div class="topbar">' +
+      '<button class="round-btn" data-act="close-chat">←</button>' +
+      '<div class="grow"><div class="title" style="font-size:17px">' + esc(name) + '</div>' +
+      '<div class="sub">' + (S.partnerOnline ? '在线 💗' : '不在线，留言稍后送达') + '</div></div>' +
+      '<button class="round-btn" data-act="poke">💗</button></div>' +
+      '<div class="card" id="chatScroll" style="height:calc(100vh - 250px);overflow-y:auto">' +
+      '<div class="chat-wrap">' + (msgs.length ? msgs.map(function (m) {
+        if (m.type === 'system') return '<div class="sysmsg">' + esc(m.text) + '</div>';
+        var me = m.from === S.id.userId;
+        return '<div class="bub ' + (me ? 'me' : 'ta') + '">' + esc(msgPreview(m)) + '<div class="tm">' + esc(C.fmtDateTime(m.ts)) + '</div></div>';
+      }).join('') : '<div class="sysmsg">还没有留言，说句想说的话吧 💗</div>') + '</div></div>' +
+      '<div class="row mt10" style="gap:6px"><input id="chatInput" placeholder="说点什么…" value="' + esc(S.chatDraft || '') + '">' +
+      '<button class="btn sm" data-act="send-msg">发送</button></div>' +
+      '<div class="row wrap mt10">' + ['我想你了💗', '在干嘛呀', '吃饭了吗', '晚安好梦', '注意身体', '抱抱你'].map(function (q) {
+        return '<span class="chip tap" data-act="quick-chat" data-arg="' + esc(q) + '">' + esc(q) + '</span>';
+      }).join('') + '</div>';
+  }
+
+  function modalHtml() {
+    var m = S.modal;
+    if (!m) return '';
+    var inner = '';
+    if (m.type === 'status') {
+      var me = profileOf(S.id.userId) || myProfile();
+      inner = '<h3>💭 我的状态（点一下即生效）</h3><div class="row wrap">' +
+        Object.keys(C.STATUS).map(function (k) {
+          var s = C.STATUS[k];
+          return '<span class="chip tap' + ((me.status || 'online') === k ? ' sel' : '') + '" data-act="set-status" data-arg="' + k + '">' + s[0] + ' ' + esc(s[1]) + '</span>';
+        }).join('') + '</div>' +
+        '<label class="fld">自定义状态文字（可留空）</label><input id="st-text" placeholder="比如：在想你" value="' + esc(me.statusText || '') + '">' +
+        '<div class="mt10"><button class="btn ghost" data-act="close-modal">关闭</button></div>';
+    } else if (m.type === 'profile') {
+      var me2 = profileOf(S.id.userId) || myProfile();
+      var cur = S.profileAvatarPick || S.id.avatar || 'bunny';
+      inner = '<h3>✏️ 编辑我的资料</h3>' +
+        '<label class="fld">选一个可爱头像</label><div class="avatar-pick">' +
+        Object.keys(C.AVATAR_EMOJI).map(function (k) {
+          return '<div class="a' + (cur === k ? ' sel' : '') + '" data-act="pick-profile-avatar" data-arg="' + k + '">' + C.AVATAR_EMOJI[k] + '</div>';
+        }).join('') + '</div>' +
+        '<button class="btn ghost sm mt10" data-act="pick-avatar-photo" style="width:100%">📷 用照片当头像</button>' +
+        '<label class="fld">昵称</label><input id="p-nick" maxlength="16" value="' + esc(S.id.nickname || me2.nickname || '') + '">' +
+        '<label class="fld">个性签名</label><input id="p-sig" maxlength="40" placeholder="一句话介绍自己" value="' + esc(S.id.signature || me2.signature || '') + '">' +
+        '<label class="fld">生日（可选）</label><input id="p-bday" type="date" value="' + esc(me2.birthday || '') + '">' +
+        '<label class="fld">城市（可选）</label><input id="p-city" value="' + esc(me2.city || S.city || '') + '">' +
+        '<div class="row mt14"><button class="btn ghost" data-act="close-modal">取消</button><button class="btn" data-act="save-profile">保存</button></div>';
+    } else if (m.type === 'meta') {
+      var meta = S.state.meta || {};
+      inner = '<h3>🏠 我们的空间</h3>' +
+        '<label class="fld">空间名字</label><input id="m-name" maxlength="20" placeholder="我们的星河小屋" value="' + esc(meta.spaceName || '') + '">' +
+        '<label class="fld">在一起的日子</label><input id="m-since" type="date" value="' + esc(meta.togetherSince || '') + '">' +
+        '<label class="fld">初次相遇的日子（可选）</label><input id="m-met" type="date" value="' + esc(meta.metSince || '') + '">' +
+        '<label class="fld">下次见面的日子（可选）</label><input id="m-next" type="date" value="' + esc(meta.nextMeet || '') + '">' +
+        '<div class="row mt14"><button class="btn ghost" data-act="close-modal">取消</button><button class="btn" data-act="save-meta">保存</button></div>';
+    } else if (m.type === 'anniv') {
+      inner = '<h3>🎂 添加纪念日</h3>' +
+        '<label class="fld">名字</label><input id="an-title" maxlength="20" placeholder="比如：我们第一次见面">' +
+        '<label class="fld">日期</label><input id="an-date" type="date" value="' + esc(C.todayStr()) + '">' +
+        '<label class="fld">是否每年重复</label><select id="an-yearly"><option value="1">每年都过 🎊</option><option value="0">只记这一次 📌</option></select>' +
+        '<div class="row mt14"><button class="btn ghost" data-act="close-modal">取消</button><button class="btn" data-act="save-anniv">添加</button></div>';
+    } else if (m.type === 'place') {
+      inner = '<h3>📍 收藏一个地点</h3>' +
+        '<div class="small">坐标：' + (S.placeDraft && S.placeDraft.lat ? esc(S.placeDraft.lat.toFixed(5) + ', ' + S.placeDraft.lon.toFixed(5)) : '未获取到坐标（仅保存文字）') + '</div>' +
+        '<label class="fld">地点名字</label><input id="pl-name" maxlength="24" placeholder="比如：我们常去的那家奶茶店">' +
+        '<label class="fld">分类</label><select id="pl-cat"><option>约会</option><option>旅行</option><option>美食</option><option>家</option><option>学校</option><option selected>其他</option></select>' +
+        '<label class="fld">日期</label><input id="pl-date" type="date" value="' + esc(C.todayStr()) + '">' +
+        '<label class="fld">备注</label><input id="pl-note" maxlength="60" placeholder="想记住的一点小事">' +
+        '<div class="row mt14"><button class="btn ghost" data-act="close-modal">取消</button><button class="btn" data-act="save-place">收藏</button></div>';
+    } else if (m.type === 'photo') {
+      var p = (S.state.photos || []).filter(function (x) { return x.id === m.arg; })[0];
+      if (!p) { S.modal = null; return ''; }
+      var u = S.urlCache[p.id] || '';
+      inner = '<h3>📸 ' + esc(p.title || '我们的瞬间') + '</h3>' +
+        (u ? '<img src="' + u + '" style="width:100%;border-radius:16px;display:block" alt="">' : '<div class="muted">图片还没同步过来…</div>') +
+        '<div class="small mt6">' + esc(nickOf(p.from)) + ' · ' + esc(C.fmtDateTime(p.ts || 0)) + (p.takenDate ? ' · ' + esc(p.takenDate) : '') + '</div>' +
+        '<label class="fld">给这张照片写个标题</label><input id="ph-title" maxlength="24" placeholder="比如：第一次一起看海" value="' + esc(p.title || '') + '">' +
+        '<div class="row mt14"><button class="btn ghost" data-act="close-modal">关闭</button><button class="btn" data-act="photo-save">保存标题</button></div>' +
+        '<div class="row mt10"><button class="btn plain" data-act="photo-cover">设为空间封面</button>' +
+        '<button class="btn plain" data-act="photo-del" data-arg="' + esc(p.id) + '">删除照片</button></div>';
+    } else if (m.type === 'unbind') {
+      inner = '<h3>💔 解除绑定</h3>' +
+        '<div class="muted">解除后这个空间会从本机清除，对方也会收到通知，照片与记录会一起消失（可先「导出数据」备份）。确定吗？</div>' +
+        '<div class="row mt14"><button class="btn ghost" data-act="close-modal">再想想</button>' +
+        '<button class="btn" data-act="unbind-confirm" style="background:linear-gradient(90deg,#FF6E9C,#E05575)">确定解绑</button></div>';
+    }
+    return '<div class="modal-mask" data-act="close-modal"><div class="modal">' + inner + '</div></div>';
+  }
+
+  /* ============================================================
+   *  交互事件
+   * ============================================================ */
+  function filmStartBiliFromInput() {
+    var raw = val('filmBili').trim();
+    if (!raw) { toast('先粘贴 B 站视频链接或 BV 号'); return; }
+    var bv = parseBili(raw);
+    if (!bv) { toast('没识别到 BV 号：请粘贴完整视频链接（含 BVxxxx）或 BV 号本身；b23.tv 短链请用 App', 3600); return; }
+    filmStartBili(bv, raw);
+  }
+  function shareInvite() {
+    var code = S.space && S.space.inviteCode ? S.space.inviteCode : '';
+    var text = '我在 OurSpace 给你建了一个只有我们两个人的小空间 💗\n打开 ' + inviteLink() + '\n输入邀请码 ' + code + ' 就能进来（网页 / App 都能用）';
+    if (navigator.share) {
+      navigator.share({ title: 'OurSpace 邀请', text: text }).catch(function () { copyText(text, '邀请内容已复制，粘贴给 TA 吧'); });
+    } else copyText(text, '邀请内容已复制，粘贴给 TA 吧');
+  }
+  function handleAct(act, arg) {
+    switch (act) {
+      case 'goto-create': S.view = 'create'; render(); break;
+      case 'goto-join': S.view = 'join'; S.joinMsg = ''; render(); break;
+      case 'back-welcome': S.view = 'welcome'; render(); break;
+      case 'pick-avatar': S.createDraft.avatar = arg; render(); break;
+      case 'do-create': doCreate(); break;
+      case 'copy-code': copyText(S.space && S.space.inviteCode ? S.space.inviteCode : '', '邀请码已复制，发给 TA 吧'); break;
+      case 'copy-invite-link': copyText(inviteLink(), '邀请链接已复制，发给 TA 打开就能加入'); break;
+      case 'share-code': shareInvite(); break;
+      case 'regen-invite': regenInvite(); break;
+      case 'revoke-invite': revokeInvite(); break;
+      case 'approve': {
+        var reqs = S.inviteRequests || [];
+        for (var i = 0; i < reqs.length; i++) if (reqs[i].userId === arg) { approveJoin(reqs[i]); break; }
+        break;
+      }
+      case 'reject': rejectJoin(arg); break;
+      case 'enter-space': S.view = (S.space && S.space.partnerId) ? 'main' : 'invite'; render(); break;
+      case 'do-join': startJoin(); break;
+      case 'cancel-join': cancelJoin(); break;
+      case 'enter-main': S.view = 'main'; S.tab = 0; render(); break;
+      case 'tab': S.tab = +arg || 0; S.chatOpen = false; S.modal = null; render(); break;
+      case 'film-enter': S.tab = 2; S.chatOpen = false; S.modal = null; render(); break;
+      case 'open-chat': S.chatOpen = true; S.modal = null; S.focusId = 'chatInput'; render(); break;
+      case 'close-chat': S.chatOpen = false; render(); break;
+      case 'send-msg': sendChat(); S.focusId = 'chatInput'; break;
+      case 'quick-chat': { var el = $('chatInput'); if (el) el.value = arg; S.chatDraft = arg; sendChat(); break; }
+      case 'poke': doPoke(); break;
+      case 'checkin': doCheckin(); break;
+      case 'open-modal': S.modal = { type: arg, arg: '' }; S.profileAvatarPick = null; render(); break;
+      case 'close-modal': S.modal = null; render(); break;
+      case 'set-status': setStatus(arg, val('st-text')); break;
+      case 'pick-profile-avatar': S.profileAvatarPick = arg; render(); break;
+      case 'pick-avatar-photo': { var ai = $('avatarInput'); if (ai) ai.click(); break; }
+      case 'save-profile': saveProfile(); break;
+      case 'save-meta': saveMeta(); break;
+      case 'save-anniv': saveAnniv(); break;
+      case 'del-anniv': delAnniv(arg); break;
+      case 'pick-photos': { var pi = $('photoInput'); if (pi) pi.click(); break; }
+      case 'photo-open': S.modal = { type: 'photo', arg: arg }; render(); break;
+      case 'photo-del': deletePhoto(arg); break;
+      case 'photo-save': setPhotoTitle((S.modal && S.modal.arg) || '', val('ph-title').trim()); break;
+      case 'photo-cover': setCoverPhoto((S.modal && S.modal.arg) || ''); break;
+      case 'share-loc': shareLocation(); break;
+      case 'stop-loc': stopLocation(); break;
+      case 'add-place': addPlaceKind(); break;
+      case 'save-place': savePlace(); break;
+      case 'del-place': delPlace(arg); break;
+      case 'refresh': reconnect(); S.focusId = ''; toast(S.conn ? '已重新连接' : '正在重新连接网络…', 1600); break;
+      case 'film-start-url': filmStartUrl(); break;
+      case 'film-start-bili': filmStartBiliFromInput(); break;
+      case 'film-leave': filmLeave(); break;
+      case 'film-play': togglePlay(); break;
+      case 'film-back': seekTo(Math.max(0, currentSec() * 1000 - 10000)); break;
+      case 'film-fwd': seekTo(currentSec() * 1000 + 10000); break;
+      case 'film-speed': cycleSpeed(); break;
+      case 'film-full': S.cinemaFull = true; S.ctrlVisible = true; S.lastTouch = Date.now(); render(); break;
+      case 'film-exit-full': S.cinemaFull = false; S.ctrlVisible = true; render(); break;
+      case 'toggle-ctrl': toggleCtrl(); break;
+      case 'send-danmaku': sendDanmaku(); S.focusId = 'filmChatInput'; break;
+      case 'export-data': exportData(); break;
+      case 'unbind-confirm': doUnbind(); break;
+    }
+  }
+  document.addEventListener('click', function (e) {
+    var t = e.target && e.target.closest ? e.target.closest('[data-act]') : null;
+    var inModal = e.target && e.target.closest ? e.target.closest('.modal') : null;
+    if (inModal && (!t || t.classList.contains('modal-mask'))) return;
+    if (S.view === 'main' && S.cinemaFull && S.state && S.state.filmRoom && S.state.filmRoom.active) {
+      S.lastTouch = Date.now();
+      if (!t) { S.ctrlVisible = !S.ctrlVisible; applyCtrl(); return; }
+      if (!S.ctrlVisible) { S.ctrlVisible = true; applyCtrl(); }
+    }
+    if (!t) return;
+    handleAct(t.dataset.act, t.dataset.arg || '');
+  });
+  document.addEventListener('input', function (e) {
+    var id = e.target && e.target.id;
+    if (id === 'chatInput') S.chatDraft = e.target.value;
+    else if (id === 'filmChatInput') S.filmDraft = e.target.value;
+    else if (id === 'joinCodeInput') S.joinCodeDraft = e.target.value;
+    else if (id === 'filmRange') {
+      S.seekPreview = +e.target.value;
+      var t = $('filmTime');
+      if (t) t.textContent = fmtTime(S.seekPreview) + ' / ' + fmtTime(S.durSec || 0);
+    }
+  });
+  document.addEventListener('change', function (e) {
+    var id = e.target && e.target.id;
+    if (id === 'filmRange') { var sec = +e.target.value; S.seekPreview = null; seekTo(sec * 1000); }
+    else if (id === 'photoInput') { var fl = e.target.files; handlePhotoFiles(fl); e.target.value = ''; }
+    else if (id === 'avatarInput') { var af = e.target.files && e.target.files[0]; handleAvatarFile(af); e.target.value = ''; }
+    else if (id === 'joinCodeInput') { S.joinCodeDraft = C.formatCode(e.target.value); e.target.value = S.joinCodeDraft; }
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter') return;
+    var id = e.target && e.target.id;
+    if (id === 'chatInput') { e.preventDefault(); sendChat(); S.focusId = 'chatInput'; }
+    else if (id === 'filmChatInput') { e.preventDefault(); sendDanmaku(); }
+    else if (id === 'joinCodeInput') { e.preventDefault(); startJoin(); }
+  });
+
+  /* ============================================================
+   *  时钟 / 同步循环
+   * ============================================================ */
+  function updateClocks() {
+    var now = new Date();
+    var myTz = C.tzId();
+    var pp = partnerOf();
+    var ptz = (S.partnerOnline && S.partnerPresence && S.partnerPresence.tz) || (pp && pp.tz) || '';
+    var e = $('myClock');
+    if (e) e.textContent = C.timeInZone(myTz, true, now);
+    e = $('myDate');
+    if (e) e.textContent = C.dateInZone(myTz, now) + ' · ' + C.offsetLabel(myTz, now);
+    e = $('partnerClock');
+    if (e) e.textContent = ptz ? C.timeInZone(ptz, true, now) : '--:--:--';
+    e = $('partnerDate');
+    if (e) e.textContent = ptz ? (C.dateInZone(ptz, now) + ' · ' + C.offsetLabel(ptz, now)) : '等待对方上线';
+    e = $('invCountdown');
+    if (e && S.space) {
+      var left = (S.space.inviteExpiresAt || 0) - Date.now();
+      if (!S.space.inviteActive) e.textContent = '邀请已撤销';
+      else if (left <= 0) e.textContent = '邀请已过期，点「换一个」重新生成';
+      else {
+        var hh = Math.floor(left / 3600000), mm = Math.floor((left % 3600000) / 60000);
+        e.textContent = '邀请有效期还剩 ' + hh + ' 小时 ' + mm + ' 分钟';
+      }
+    }
+  }
+  function updateCinemaUi() {
+    var r = S.state && S.state.filmRoom;
+    if (!r || !r.active) return;
+    var v = $('filmVideo');
+    if (v && isFinite(v.duration) && v.duration > 0 && Math.abs(v.duration - (S.durSec || 0)) > 0.5) S.durSec = v.duration;
+    var curSec = (v && isFinite(v.currentTime) && v.currentTime > 0) ? v.currentTime : Math.max(0, filmPosMs(r, Date.now())) / 1000;
+    var range = $('filmRange');
+    if (range) {
+      var mx = Math.max(1, Math.round(S.durSec || Math.max(curSec + 60, 60)));
+      if (range.max !== String(mx)) range.max = mx;
+      if (S.seekPreview == null) range.value = Math.min(mx, Math.round(curSec));
+    }
+    var tEl = $('filmTime');
+    if (tEl && S.seekPreview == null) tEl.textContent = fmtTime(curSec) + ' / ' + fmtTime(S.durSec || 0);
+    var pb = $('filmPlayBtn');
+    if (pb) pb.textContent = r.playing ? '⏸️' : '▶️';
+    var sp = $('filmSpeedBtn');
+    if (sp) sp.textContent = (r.speed || 1) + 'x';
+    var st = $('filmStatus');
+    if (st) st.textContent = filmStatusText();
+    var buf = $('bufOverlay');
+    if (buf && buf.className.indexOf('video-overlay') === 0) {
+      buf.className = (Date.now() - (S.partnerBufferingAt || 0) < 7000) ? 'video-overlay' : 'video-overlay hidden';
+    }
+    if (r.playing && r.kind === 'url' && v && isFinite(v.currentTime)) {
+      var target = Math.max(0, filmPosMs(r, Date.now())) / 1000;
+      if (Math.abs(v.currentTime - target) > 2.5) { try { v.currentTime = target; } catch (e) { } }
+      if (v.paused) { var pr = v.play(); if (pr && pr.catch) pr.catch(function () { }); }
+    }
+    if (S.cinemaFull && S.ctrlVisible && Date.now() - (S.lastTouch || 0) > 3500) {
+      S.ctrlVisible = false;
+      applyCtrl();
+    }
+  }
+  function tick() {
+    updateClocks();
+    if (S.space && S.space.spaceId) {
+      recomputeOnline();
+      if (S.state) { checkRoomChange(); updateCinemaUi(); }
+      if (S.view === 'invite' || S.view === 'main') {
+        // 邀请过期时提醒一次
+        if (S.space.inviteActive && S.space.inviteExpiresAt && Date.now() > S.space.inviteExpiresAt) {
+          S.space.inviteActive = false; saveSpace();
+          if (S.view === 'invite') scheduleRender();
+        }
+      }
+    }
+    if (S.danmaku.length && Date.now() - (S.danmaku[S.danmaku.length - 1].ts || 0) > 25000) S.danmaku = [];
+  }
+
+  /* ============================================================
+   *  启动
+   * ============================================================ */
+  function init() {
+    if (!C) { $app.innerHTML = '<div class="card"><div class="sec">😢 脚本加载失败</div><div class="muted">请刷新页面重试。</div></div>'; return; }
+    if (!globalThis.crypto || !globalThis.crypto.subtle) {
+      $app.innerHTML = '<div class="card"><div class="sec">🔒 需要 https:// 打开</div>' +
+        '<div class="muted">浏览器只在 https:// 或 localhost 下才允许端到端加密（WebCrypto）。请用 GitHub Pages 的 https 地址打开本站，不要直接用本地文件打开。</div></div>';
+      return;
+    }
+    render();
+    if (S.space && S.space.spaceId) {
+      ensureBlobUrls();
+      connectSpace();
+    }
+    setInterval(tick, 500);
+    setInterval(function () {
+      if (!S.space || !S.space.spaceId) return;
+      publishPresence(true);
+      publishState();
+      kickBlobs();
+      requestMissingBlobs();
+      ensureBlobUrls();
+    }, 20000);
+    setInterval(function () {
+      if (!S.space || !S.space.spaceId) return;
+      publishPresence(true);
+    }, 14000);
+    window.addEventListener('online', function () { if (S.space) reconnect(); });
+    window.addEventListener('beforeunload', function () {
+      try { if (S.mqtt && S.mqtt.connected && globalThis.fetch) { /* 遗嘱消息会由 broker 发布 */ } } catch (e) { }
+    });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();

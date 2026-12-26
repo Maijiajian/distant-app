@@ -1,0 +1,11 @@
+-keep class com.ourspace.app.data.** { *; }
+-keep class com.ourspace.app.sync.** { *; }
+-keepattributes *Annotation*, InnerClasses, Signature
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.conscrypt.**
+-dontwarn org.openjsse.**
+-keep class com.journeyapps.barcodescanner.** { *; }
+-keep class com.google.zxing.** { *; }
+-keep class androidx.media3.** { *; }

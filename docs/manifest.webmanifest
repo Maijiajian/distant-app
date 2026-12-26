@@ -1,0 +1,13 @@
+{
+  "name": "OurSpace · 双人专属空间",
+  "short_name": "OurSpace",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#FFE5F0",
+  "theme_color": "#FF8FB1",
+  "lang": "zh-CN",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

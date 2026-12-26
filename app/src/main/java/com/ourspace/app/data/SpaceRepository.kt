@@ -1,0 +1,1115 @@
+package com.ourspace.app.data
+
+import android.app.Application
+import android.content.Context
+import android.net.Uri
+import android.util.Log
+import com.ourspace.app.App
+import com.ourspace.app.core.Crypto
+import com.ourspace.app.media.PhotoUtils
+import com.ourspace.app.sync.SyncEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kotlin.coroutines.resume
+
+enum class ConnState { DISCONNECTED, CONNECTING, ONLINE }
+
+sealed class JoinUi {
+    object Idle : JoinUi()
+    data class Waiting(val code: String) : JoinUi()
+    data class Failed(val reason: String) : JoinUi()
+    object Success : JoinUi()
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class SpaceRepository(app: Application) {
+    private val tag = "OurSpaceRepo"
+    val app: Application = app
+    val store = LocalStore(app)
+    val io = Dispatchers.IO.limitedParallelism(1)
+    val scope = CoroutineScope(SupervisorJob() + io)
+
+    private val spaceDir = File(app.filesDir, "space").apply { mkdirs() }
+    private val blobsDir = File(spaceDir, "blobs").apply { mkdirs() }
+    val videosDir = File(spaceDir, "videos").apply { mkdirs() }
+    val streamStore = com.ourspace.app.sync.StreamStore(File(spaceDir, "streams").apply { mkdirs() })
+    /** 主线程每 500ms 更新的播放快照（ExoPlayer 只能在主线程访问，发送端只读这个快照） */
+    @Volatile var livePlayback: com.ourspace.app.sync.LivePlayback? = null
+    /** 影院是否处于全屏（MainScaffold 据此隐藏底部导航） */
+    val cinemaFullscreen = MutableStateFlow(false)
+    private val stateFile = File(spaceDir, "state.json")
+
+    val myId: String get() = store.userId
+
+    private val _state = MutableStateFlow(SharedState())
+    val state: StateFlow<SharedState> = _state
+
+    val connState = MutableStateFlow(ConnState.DISCONNECTED)
+    val syncing = MutableStateFlow(false)
+    val hasSpace = MutableStateFlow(store.spaceId != null)
+    val partnerIdFlow = MutableStateFlow(store.partnerId)
+    val myPresence = MutableStateFlow(Presence())
+    val partnerPresence = MutableStateFlow<Presence?>(null)
+    val partnerOnline = MutableStateFlow(false)
+    val pendingRequest = MutableStateFlow<JoinRequest?>(null)
+    val joinUi = MutableStateFlow<JoinUi>(JoinUi.Idle)
+    val pokes = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val toasts = MutableSharedFlow<String>(extraBufferCapacity = 32)
+    val danmaku = MutableSharedFlow<RoomMsg>(extraBufferCapacity = 64)
+    /** 对方开始了电影（电影名称），用于弹窗/通知邀请 */
+    val movieInvites = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    /** 请求切换到影院页签（点击通知/邀请弹窗时触发） */
+    val openCinemaRequest = MutableStateFlow(0)
+    /** 当前是否正停留在影院页签（用于避免重复弹窗打扰） */
+    val cinemaTabVisible = MutableStateFlow(false)
+
+    fun openCinema() {
+        openCinemaRequest.value = openCinemaRequest.value + 1
+    }
+    val blobEvents = MutableSharedFlow<String>(extraBufferCapacity = 32)
+    val boundEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val partnerBuffering = MutableStateFlow(0L)
+    val clockOffset = MutableStateFlow(0L)
+    val seenTs = MutableStateFlow(store.lastSeenMsgTs)
+    val inviteTick = MutableStateFlow(0L)
+    val uiTick = MutableStateFlow(0)
+    /** blobId → 传输进度 0..1（照片与视频共用，仅本机视角） */
+    val blobProgress = MutableStateFlow<Map<String, Float>>(emptyMap())
+    /** 待发送给对方的 blob（照片/视频），完成 ACK 后移除 */
+    val pendingBlobsFlow = MutableStateFlow<Set<String>>(store.pendingBlobs)
+    /** 最近一次同步连接断开/失败原因 */
+    val connError = MutableStateFlow("")
+    /** 本地视频导入进度（0..1），用于界面展示 */
+    val videoImportProgress = MutableStateFlow(-1f)
+
+    fun touchUi() {
+        uiTick.value = uiTick.value + 1
+    }
+
+    fun setBlobProgress(id: String, p: Float) {
+        val cur = blobProgress.value.toMutableMap()
+        cur[id] = p.coerceIn(0f, 1f)
+        blobProgress.value = cur
+    }
+
+    fun clearBlobProgress(id: String) {
+        val cur = blobProgress.value.toMutableMap()
+        cur.remove(id)
+        blobProgress.value = cur
+    }
+
+    lateinit var sync: SyncEngine
+    private var initialized = false
+
+    fun init() {
+        if (initialized) return
+        initialized = true
+        sync = SyncEngine(this)
+        loadState()
+        if (store.spaceId != null && store.spaceKeyB64 != null) {
+            _state.value = _state.value.copy(
+                profiles = _state.value.profiles + (myId to myProfile().copy(
+                    tz = TimeZone.getDefault().id
+                ))
+            )
+            scope.launch { sync.configure() }
+        }
+        // 每 5 秒驱动一次“邀请倒计时/在线判定”
+        scope.launch {
+            while (true) {
+                delay(1000)
+                inviteTick.value = System.currentTimeMillis()
+                recomputePartnerOnline()
+            }
+        }
+    }
+
+    private fun loadState() {
+        try {
+            if (stateFile.exists() && store.spaceId != null) {
+                val s = AppJson.decodeFromString(SharedState.serializer(), stateFile.readText(Charsets.UTF_8))
+                _state.value = s
+            }
+            val pp = store.cachedPartnerPresence
+            if (pp.isNotEmpty()) {
+                partnerPresence.value = AppJson.decodeFromString(Presence.serializer(), pp)
+            }
+        } catch (e: Exception) {
+            Log.w(tag, "loadState failed", e)
+        }
+    }
+
+    private fun saveState(s: SharedState) {
+        try {
+            stateFile.writeText(AppJson.encodeToString(SharedState.serializer(), s), Charsets.UTF_8)
+            store.togetherSince = s.meta.togetherSince
+            com.ourspace.app.widget.OurSpaceWidgetProvider.updateAll(app)
+            scheduleCloudBackup()
+        } catch (e: Exception) {
+            Log.w(tag, "saveState failed", e)
+        }
+    }
+
+    // ================= GitHub 云备份 & 恢复 & 更新 =================
+
+    private var cloudJob: Job? = null
+
+    /** 自动云备份（防抖 20 秒）：仅当用户在云备份面板里开启且配置了仓库/Token */
+    fun scheduleCloudBackup() {
+        if (!store.ghAutoBackup || store.ghRepo.isBlank() || store.ghToken.isBlank() || store.spaceId == null) return
+        cloudJob?.cancel()
+        cloudJob = scope.launch {
+            delay(20_000)
+            cloudBackupNow(silent = true)
+        }
+    }
+
+    fun cloudBackupNow(silent: Boolean = false) {
+        scope.launch {
+            if (store.ghRepo.isBlank() || store.ghToken.isBlank()) {
+                toasts.tryEmit("☁️ 请先填写 GitHub 仓库与 Token 并保存")
+                return@launch
+            }
+            if (store.spaceId == null) {
+                toasts.tryEmit("☁️ 还没有情侣空间")
+                return@launch
+            }
+            when (val r = com.ourspace.app.sync.GitHubCloud.backupState(this@SpaceRepository)) {
+                is com.ourspace.app.sync.GitHubCloud.Result.Ok -> {
+                    var photoMsg = ""
+                    if (store.ghBackupPhotos) {
+                        val (ok, total, err) = com.ourspace.app.sync.GitHubCloud.backupPhotos(this@SpaceRepository, 8)
+                        if (total > 0) photoMsg = "，照片 $ok/$total 张" + if (err.isNotEmpty()) "（${err}）" else ""
+                        // 照片较多时分批继续
+                        if (total > 8 && err.isEmpty()) scheduleCloudBackup()
+                    }
+                    toasts.tryEmit(if (silent) "☁️ 已自动备份到 GitHub$photoMsg" else "☁️ 云端备份成功 ✓$photoMsg")
+                    touchUi()
+                }
+                is com.ourspace.app.sync.GitHubCloud.Result.Fail -> toasts.tryEmit("☁️ 备份失败：${r.reason}")
+            }
+        }
+    }
+
+    /** 生成恢复码（包含空间 ID 与空间密钥，相当于找回数据的钥匙，请妥善保管） */
+    fun generateRecoveryCode(): String? {
+        val spaceId = store.spaceId ?: return null
+        val keyB64 = store.spaceKeyB64 ?: return null
+        return "OS1." + Crypto.b64("$spaceId|$keyB64".toByteArray(Charsets.UTF_8))
+    }
+
+    fun restoreFromCloud(recoveryCode: String) {
+        scope.launch {
+            if (store.ghRepo.isBlank() || store.ghToken.isBlank()) {
+                toasts.tryEmit("☁️ 请先填写 GitHub 仓库与 Token 并保存")
+                return@launch
+            }
+            val raw = recoveryCode.trim().removePrefix("OS1.")
+            val decoded = try {
+                String(Crypto.b64d(raw), Charsets.UTF_8)
+            } catch (e: Exception) {
+                ""
+            }
+            val parts = decoded.split("|")
+            if (parts.size != 2 || parts[0].isEmpty() || parts[1].isEmpty()) {
+                toasts.tryEmit("恢复码格式不对（应以 OS1. 开头）")
+                return@launch
+            }
+            val (spaceId, keyB64) = parts
+            val key = try {
+                Crypto.b64d(keyB64)
+            } catch (e: Exception) {
+                toasts.tryEmit("恢复码损坏")
+                return@launch
+            }
+            when (val r = com.ourspace.app.sync.GitHubCloud.fetchStateForRestore(spaceId, key, store.ghRepo, store.ghToken, store.ghBranch)) {
+                is com.ourspace.app.sync.GitHubCloud.Result.Fail -> toasts.tryEmit("☁️ 恢复失败：${r.reason}")
+                is com.ourspace.app.sync.GitHubCloud.Result.Ok -> {
+                    val state = r.value
+                    store.spaceId = spaceId
+                    store.spaceKeyB64 = keyB64
+                    val partner = state.profiles.keys.firstOrNull { it != myId }
+                    store.partnerId = partner
+                    store.togetherSince = state.meta.togetherSince
+                    state.meta.spaceName.let { if (it.isNotBlank()) store.spaceName = it }
+                    _state.value = state
+                    stateFile.parentFile?.mkdirs()
+                    stateFile.writeText(AppJson.encodeToString(SharedState.serializer(), state), Charsets.UTF_8)
+                    hasSpace.value = true
+                    partnerIdFlow.value = partner
+                    if (::sync.isInitialized) sync.configure()
+                    toasts.tryEmit("☁️ 数据已从云端恢复 ✓ 正在找回照片…")
+                    // 后台把云端照片也恢复到本地
+                    val restored = com.ourspace.app.sync.GitHubCloud.restorePhotos(this@SpaceRepository, state, 40)
+                    if (restored > 0) toasts.tryEmit("🖼️ 已恢复 $restored 张照片")
+                    touchUi()
+                }
+            }
+        }
+    }
+
+    // ================= profile =================
+
+    fun myProfile(): Profile {
+        val existing = _state.value.profiles[myId]
+        if (existing != null) return existing
+        return Profile(
+            userId = myId,
+            nickname = store.nickname.ifEmpty { "我" },
+            avatar = store.avatar,
+            signature = store.signature,
+            tz = TimeZone.getDefault().id
+        )
+    }
+
+    fun partnerProfile(): Profile? {
+        val pid = store.partnerId ?: return null
+        return _state.value.profiles[pid]
+    }
+
+    fun updateMyProfile(transform: (Profile) -> Profile) {
+        scope.launch {
+            val cur = myProfile()
+            val next = transform(cur).copy(userId = myId, updatedAt = System.currentTimeMillis())
+            store.nickname = next.nickname
+            store.avatar = next.avatar
+            store.signature = next.signature
+            updateStateSuspend { it.copy(profiles = it.profiles + (myId to next)) }
+            if (next.avatar.startsWith("p:")) {
+                requestBlobIfMissing(next.avatar.removePrefix("p:"))
+            }
+            sync.publishPresenceNow()
+        }
+    }
+
+    fun setStatus(status: String, statusText: String = "") {
+        updateMyProfile { it.copy(status = status, statusText = statusText) }
+    }
+
+    // ================= generic state mutation =================
+
+    fun updateState(transform: (SharedState) -> SharedState) {
+        scope.launch {
+            try {
+                updateStateSuspend(transform)
+            } catch (e: Exception) {
+                Log.w(tag, "updateState failed", e)
+            }
+        }
+    }
+
+    suspend fun updateStateSuspend(transform: (SharedState) -> SharedState) {
+        val cur = _state.value
+        val next = transform(cur)
+        if (next != cur) {
+            _state.value = next
+            saveState(next)
+            if (::sync.isInitialized) {
+                sync.schedulePublishState()
+                sync.syncLiveSenderForRoom(next.filmRoom)
+                if (!next.filmRoom.active && next.filmRoom.videoId.isNotEmpty()) {
+                    streamStore.cancel(next.filmRoom.videoId)
+                }
+            }
+        }
+    }
+
+    suspend fun onRemoteState(remote: SharedState) {
+        if (remote.unbound && remote.unboundAt > 0 && store.partnerId != null) {
+            cleanupLocalSpace("TA 解除了绑定")
+            return
+        }
+        val local = _state.value
+        val merged = Merge.merge(local, remote)
+        if (merged != local) {
+            val oldMax = local.messages.filter { it.from != myId }.maxOfOrNull { it.ts } ?: 0L
+            _state.value = merged
+            saveState(merged)
+            val newPartnerMsgs = merged.messages.filter { it.from != myId && it.ts > oldMax && it.ts > seenTs.value }
+            if (newPartnerMsgs.isNotEmpty()) {
+                val last = newPartnerMsgs.last()
+                val text = when (last.type) {
+                    "poke" -> "${partnerProfile()?.nickname ?: "TA"} 想你了 💗"
+                    "checkin" -> "${partnerProfile()?.nickname ?: "TA"} 完成了今日签到"
+                    "photo" -> "${partnerProfile()?.nickname ?: "TA"} 上传了一张新照片"
+                    "film" -> last.text
+                    else -> "${partnerProfile()?.nickname ?: "TA"}：${last.text}"
+                }
+                toasts.tryEmit(text)
+                if (!com.ourspace.app.core.AppState.foreground) {
+                    com.ourspace.app.core.Notifications.post(
+                        app, 1002,
+                        "${partnerProfile()?.nickname ?: "TA"} 发来新消息 💌",
+                        if (last.type == "text" || last.type == "film") last.text else text,
+                        openCinema = last.type == "film"
+                    )
+                }
+            }
+            // 回写合并结果，让双方最终一致
+            sync.publishStateNow()
+        }
+    }
+
+    fun markMessagesSeen() {
+        val maxTs = _state.value.messages.maxOfOrNull { it.ts } ?: 0L
+        if (maxTs > seenTs.value) {
+            seenTs.value = maxTs
+            store.lastSeenMsgTs = maxTs
+        }
+    }
+
+    // ================= presence =================
+
+    fun recomputePartnerOnline() {
+        val p = partnerPresence.value ?: run {
+            partnerOnline.value = false
+            return
+        }
+        val online = p.online && System.currentTimeMillis() - p.ts < 80_000
+        partnerOnline.value = online
+    }
+
+    suspend fun onPartnerPresence(p: Presence) {
+        partnerPresence.value = p
+        store.cachedPartnerPresence = AppJson.encodeToString(Presence.serializer(), p)
+        if (p.tz.isNotEmpty()) store.partnerTz = p.tz
+        partnerProfile()?.let { store.partnerName = it.nickname }
+        com.ourspace.app.widget.OurSpaceWidgetProvider.updateAll(app)
+        if (p.online) {
+            val sample = p.ts - System.currentTimeMillis()
+            clockOffset.value = if (clockOffset.value == 0L) sample else (clockOffset.value * 0.8 + sample * 0.2).toLong()
+        }
+        recomputePartnerOnline()
+    }
+
+    // ================= photos & blobs =================
+
+    fun blobFile(id: String): File =
+        if (id.startsWith("vid_")) File(videosDir, "$id.mp4") else File(blobsDir, "$id.jpg")
+
+    fun videoFile(videoId: String): File = File(videosDir, "$videoId.mp4")
+
+    fun enqueueBlobSend(blobId: String) {
+        scope.launch {
+            store.pendingBlobs = store.pendingBlobs + blobId
+            pendingBlobsFlow.value = store.pendingBlobs
+            if (partnerOnline.value) sync.sendBlobNow(blobId)
+        }
+    }
+
+    fun requestBlobIfMissing(blobId: String) {
+        scope.launch {
+            if (!blobFile(blobId).exists()) {
+                sync.requestBlob(blobId)
+            }
+        }
+    }
+
+    suspend fun onBlobReceived(blobId: String, bytes: ByteArray): Boolean {
+        val expectedHash = when {
+            blobId.startsWith("vid_") -> {
+                val room = _state.value.filmRoom
+                if (room.videoId == blobId) room.videoHash else ""
+            }
+            else -> _state.value.photos.find { it.id == blobId }?.hash ?: ""
+        }
+        if (expectedHash.isNotEmpty() && Crypto.hex(Crypto.sha256(bytes)) != expectedHash) {
+            Log.w(tag, "blob hash mismatch $blobId")
+            return false
+        }
+        try {
+            val f = blobFile(blobId)
+            f.parentFile?.mkdirs()
+            val tmp = File(f.absolutePath + ".part")
+            tmp.writeBytes(bytes)
+            if (f.exists()) f.delete()
+            tmp.renameTo(f)
+            blobEvents.tryEmit(blobId)
+            return true
+        } catch (e: Exception) {
+            Log.w(tag, "write blob failed", e)
+            return false
+        }
+    }
+
+    suspend fun onBlobAcked(blobId: String) {
+        store.pendingBlobs = store.pendingBlobs - blobId
+        pendingBlobsFlow.value = store.pendingBlobs
+        clearBlobProgress(blobId)
+        blobEvents.tryEmit("ack:$blobId")
+        scheduleCloudBackup()
+    }
+
+    /** 本地视频实时同看：不拷贝、不下载，边播放边加密分片实时传给对方 */
+    fun startLiveLocalVideoRoom(uri: Uri, onDone: (Boolean) -> Unit = {}) {
+        scope.launch {
+            try {
+                val resolver = app.contentResolver
+                var name = "本地视频"
+                var size = 0L
+                try {
+                    resolver.query(uri, null, null, null, null)?.use { cur ->
+                        if (cur.moveToFirst()) {
+                            val ni = cur.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                            if (ni >= 0) cur.getString(ni)?.let { if (it.isNotBlank()) name = it }
+                            val si = cur.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                            if (si >= 0) size = cur.getLong(si)
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+                if (size <= 0) {
+                    size = try {
+                        resolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: 0L
+                    } catch (e: Exception) {
+                        0L
+                    }
+                }
+                if (size <= 0) {
+                    toasts.tryEmit("无法读取这个视频文件")
+                    onDone(false)
+                    return@launch
+                }
+                // 校验能否随机读取（实时传输需要按分片读取）
+                val readable = try {
+                    resolver.openFileDescriptor(uri, "r")?.use { true } ?: false
+                } catch (e: Exception) {
+                    false
+                }
+                if (!readable) {
+                    toasts.tryEmit("这个视频无法实时读取，请换一个本地视频")
+                    onDone(false)
+                    return@launch
+                }
+                val videoId = com.ourspace.app.sync.LiveConst.PREFIX + Crypto.genId()
+                streamStore.clearAllExcept(videoId)
+                val now = System.currentTimeMillis()
+                filmOp {
+                    it.copy(
+                        active = true,
+                        title = name.substringBeforeLast('.').ifEmpty { name },
+                        url = uri.toString(),
+                        kind = "local",
+                        videoId = videoId,
+                        videoHash = "",
+                        videoSize = size,
+                        videoOwner = myId,
+                        fileSig = "live_$size",
+                        playing = false, posMs = 0, anchorTs = now, speed = 1f, ended = false
+                    )
+                }
+                onDone(true)
+            } catch (e: Exception) {
+                Log.w(tag, "startLiveLocalVideoRoom", e)
+                toasts.tryEmit("打开本地视频失败：${e.message}")
+                onDone(false)
+            }
+        }
+    }
+
+    // ================= 实时视频流（接收端） =================
+
+    private val streamNeedAt = java.util.concurrent.ConcurrentHashMap<Int, Long>()
+
+    fun onStreamChunk(streamId: String, idx: Int, total: Int, data: ByteArray) {
+        streamStore.put(streamId, idx, total, data)
+    }
+
+    /** ExoPlayer 的数据源线程调用：阻塞直到对应分片到达 */
+    fun streamReadAt(streamId: String, offset: Long, want: Int): ByteArray? {
+        var calls = 0
+        return streamStore.readAt(streamId, offset, want, 30_000) { idx ->
+            val now = System.currentTimeMillis()
+            val last = streamNeedAt[idx] ?: 0L
+            if (now - last > 550) {
+                streamNeedAt[idx] = now
+                if (::sync.isInitialized) {
+                    sync.sendRoom("lvneed", extra = "$streamId:$idx")
+                    // 每几次顺便请求一段连续范围，减少往返
+                    if (calls % 3 == 0) sync.sendRoom("lvmiss", extra = "$streamId:$idx:${idx + 14}")
+                }
+            }
+            calls++
+        }
+    }
+
+    fun clearStreams(keepId: String? = null) {
+        streamStore.clearAllExcept(keepId)
+    }
+
+    /** 测试同步节点连通性，结果通过 toasts 提示 */
+    fun testBrokerConnection() {
+        scope.launch {
+            val ok = try {
+                kotlinx.coroutines.withTimeoutOrNull(9000) {
+                    kotlinx.coroutines.suspendCancellableCoroutine<Boolean> { cont ->
+                        val probe = com.ourspace.app.sync.MqttClient(
+                            store.brokerUrl, "os_probe_${Crypto.hex(Crypto.randomBytes(4))}"
+                        )
+                        probe.listener = object : com.ourspace.app.sync.MqttClient.Listener {
+                            override fun onConnected() {
+                                probe.stop()
+                                if (cont.isActive) cont.resume(true)
+                            }
+                            override fun onDisconnected(reason: String) {
+                                if (cont.isActive) cont.resume(false)
+                            }
+                            override fun onMessage(topic: String, payload: ByteArray, retained: Boolean) {}
+                        }
+                        probe.start()
+                    }
+                } ?: false
+            } catch (e: Exception) {
+                false
+            }
+            toasts.tryEmit(
+                if (ok) "✅ 同步节点连接正常，联网没问题" else "❌ 节点连接失败：请检查网络/尝试切换备用节点"
+            )
+        }
+    }
+
+    fun addPhoto(uri: Uri, title: String = "", desc: String = "", category: String = "日常", takenDate: String = "", place: String = "") {
+        scope.launch {
+            try {
+                val id = Crypto.genId()
+                val file = blobFile(id)
+                val size = PhotoUtils.compressToJpeg(app, uri, file) ?: run {
+                    toasts.tryEmit("图片处理失败，请换一张试试")
+                    return@launch
+                }
+                val bytes = file.readBytes()
+                val hash = Crypto.hex(Crypto.sha256(bytes))
+                val now = System.currentTimeMillis()
+                val meta = PhotoMeta(
+                    id = id, from = myId, ts = now, title = title, desc = desc,
+                    takenDate = takenDate.ifEmpty { PhotoUtils.todayString() },
+                    place = place, category = category,
+                    rot = listOf(-3f, 2f, -2f, 4f, -4f, 3f).random(),
+                    z = (_state.value.photos.size + 1),
+                    w = size.first, h = size.second, hash = hash, updatedAt = now
+                )
+                updateStateSuspend { s ->
+                    s.copy(
+                        photos = (s.photos + meta).takeLast(Merge.MAX_PHOTOS),
+                        messages = (s.messages + Msg(
+                            id = Crypto.genId(), from = myId, ts = now, type = "photo",
+                            text = title.ifEmpty { "新照片" }, extra = id
+                        )).takeLast(Merge.MAX_MESSAGES)
+                    )
+                }
+                enqueueBlobSend(id)
+            } catch (e: Exception) {
+                Log.w(tag, "addPhoto", e)
+                toasts.tryEmit("图片处理失败：${e.message}")
+            }
+        }
+    }
+
+    fun updatePhoto(id: String, transform: (PhotoMeta) -> PhotoMeta) {
+        updateState { s ->
+            s.copy(photos = s.photos.map { if (it.id == id) transform(it).copy(updatedAt = System.currentTimeMillis()) else it })
+        }
+    }
+
+    fun deletePhoto(id: String) {
+        val now = System.currentTimeMillis()
+        updateState { s ->
+            s.copy(
+                photos = s.photos.map { if (it.id == id) it.copy(deleted = true, updatedAt = now) else it }.filter { !it.deleted },
+                tombstones = (s.tombstones + Tombstone("photo:$id", now)).takeLast(400)
+            )
+        }
+        scope.launch {
+            blobFile(id).delete()
+            store.pendingBlobs = store.pendingBlobs - id
+            pendingBlobsFlow.value = store.pendingBlobs
+            clearBlobProgress(id)
+        }
+    }
+
+    fun setCoverPhoto(id: String) {
+        updateState { s -> s.copy(meta = s.meta.copy(coverPhotoId = id, updatedAt = System.currentTimeMillis())) }
+    }
+
+    fun setAvatarPhoto(uri: Uri) {
+        scope.launch {
+            try {
+                val blobId = "av_$myId"
+                val file = blobFile(blobId)
+                PhotoUtils.compressToJpeg(app, uri, file, maxDim = 512, quality = 86) ?: return@launch
+                updateMyProfile { it.copy(avatar = "p:$blobId") }
+                enqueueBlobSend(blobId)
+            } catch (e: Exception) {
+                Log.w(tag, "setAvatarPhoto", e)
+            }
+        }
+    }
+
+    // ================= places / events / anniversaries =================
+
+    fun addPlace(name: String, lat: Double, lon: Double, note: String, date: String, category: String) {
+        val now = System.currentTimeMillis()
+        updateState { s ->
+            s.copy(places = s.places + Place(
+                id = Crypto.genId(), name = name, lat = lat, lon = lon, note = note, date = date,
+                category = category, from = myId, ts = now, updatedAt = now
+            ))
+        }
+    }
+
+    fun deletePlace(id: String) {
+        val now = System.currentTimeMillis()
+        updateState { s ->
+            s.copy(
+                places = s.places.map { if (it.id == id) it.copy(deleted = true, updatedAt = now) else it }.filter { !it.deleted },
+                tombstones = (s.tombstones + Tombstone("place:$id", now)).takeLast(400)
+            )
+        }
+    }
+
+    fun addEvent(title: String, note: String, ts: Long, photoId: String = "") {
+        val now = System.currentTimeMillis()
+        updateState { s ->
+            s.copy(events = (s.events + TimelineEvent(
+                id = Crypto.genId(), ts = ts, title = title, note = note, photoId = photoId,
+                from = myId, updatedAt = now
+            )).takeLast(Merge.MAX_EVENTS))
+        }
+    }
+
+    fun deleteEvent(id: String) {
+        val now = System.currentTimeMillis()
+        updateState { s ->
+            s.copy(
+                events = s.events.map { if (it.id == id) it.copy(deleted = true, updatedAt = now) else it }.filter { !it.deleted },
+                tombstones = (s.tombstones + Tombstone("event:$id", now)).takeLast(400)
+            )
+        }
+    }
+
+    fun addAnniversary(title: String, date: String, yearly: Boolean = true) {
+        val now = System.currentTimeMillis()
+        updateState { s ->
+            s.copy(anniversaries = s.anniversaries + Anniv(
+                id = Crypto.genId(), title = title, date = date, yearly = yearly, from = myId, ts = now, updatedAt = now
+            ))
+        }
+    }
+
+    fun updateAnniversary(id: String, transform: (Anniv) -> Anniv) {
+        updateState { s ->
+            s.copy(anniversaries = s.anniversaries.map { if (it.id == id) transform(it).copy(updatedAt = System.currentTimeMillis()) else it })
+        }
+    }
+
+    fun deleteAnniversary(id: String) {
+        val now = System.currentTimeMillis()
+        updateState { s ->
+            s.copy(
+                anniversaries = s.anniversaries.map { if (it.id == id) it.copy(deleted = true, updatedAt = now) else it }.filter { !it.deleted },
+                tombstones = (s.tombstones + Tombstone("anniv:$id", now)).takeLast(400)
+            )
+        }
+    }
+
+    fun saveMeta(transform: (SharedMeta) -> SharedMeta) {
+        updateState { s -> s.copy(meta = transform(s.meta).copy(updatedAt = System.currentTimeMillis())) }
+    }
+
+    // ================= quick actions / checkin / poke =================
+
+    fun setQuickOrder(order: List<String>) {
+        val now = System.currentTimeMillis()
+        updateState { s -> s.copy(quickPrefs = s.quickPrefs + (myId to QuickPref(order, now))) }
+    }
+
+    fun pokePartner() {
+        scope.launch {
+            val now = System.currentTimeMillis()
+            updateStateSuspend { s ->
+                s.copy(messages = (s.messages + Msg(
+                    id = Crypto.genId(), from = myId, ts = now, type = "poke", text = "想你了 💗"
+                )).takeLast(Merge.MAX_MESSAGES))
+            }
+            sync.sendRoom("poke")
+            sync.publishStateNow()
+        }
+    }
+
+    fun sendMessage(text: String) {
+        if (text.isBlank()) return
+        scope.launch {
+            val now = System.currentTimeMillis()
+            updateStateSuspend { s ->
+                s.copy(messages = (s.messages + Msg(
+                    id = Crypto.genId(), from = myId, ts = now, type = "text", text = text.trim()
+                )).takeLast(Merge.MAX_MESSAGES))
+            }
+            sync.publishStateNow()
+        }
+    }
+
+    fun checkinToday() {
+        scope.launch {
+            val today = todayString()
+            if (_state.value.checkins.any { it.userId == myId && it.date == today }) return@launch
+            val now = System.currentTimeMillis()
+            updateStateSuspend { s ->
+                s.copy(
+                    checkins = s.checkins + Checkin(id = "${myId}_$today", userId = myId, date = today, ts = now),
+                    messages = (s.messages + Msg(
+                        id = Crypto.genId(), from = myId, ts = now, type = "checkin", text = "完成了今日签到"
+                    )).takeLast(Merge.MAX_MESSAGES)
+                )
+            }
+            sync.publishStateNow()
+        }
+    }
+
+    // ================= locations =================
+
+    fun myLocationShare(): LocationShare? = _state.value.locations[myId]
+    fun partnerLocationShare(): LocationShare? = store.partnerId?.let { _state.value.locations[it] }
+
+    fun saveMyLocationShare(mode: String, point: GeoPoint?, minutes: Int) {
+        scope.launch {
+            val now = System.currentTimeMillis()
+            val until = if (minutes <= 0) 0L else now + minutes * 60_000L
+            updateStateSuspend { s ->
+                val old = s.locations[myId]
+                s.copy(locations = s.locations + (myId to LocationShare(
+                    userId = myId, mode = mode, until = until, point = point ?: old?.point, updatedAt = now
+                )))
+            }
+            if (!point?.city.isNullOrEmpty()) store.cachedCity = point!!.city
+            sync.publishStateNow()
+            sync.publishPresenceNow()
+        }
+    }
+
+    fun stopMyLocationShare() {
+        scope.launch {
+            updateStateSuspend { s ->
+                val old = s.locations[myId] ?: return@updateStateSuspend s
+                s.copy(locations = s.locations + (myId to old.copy(mode = "off", updatedAt = System.currentTimeMillis())))
+            }
+            sync.publishStateNow()
+        }
+    }
+
+    // ================= film =================
+
+    fun filmRoom(): FilmRoomState = _state.value.filmRoom
+
+    fun currentFilmPosMs(now: Long = System.currentTimeMillis()): Long {
+        val r = _state.value.filmRoom
+        if (!r.playing || r.anchorTs <= 0) return r.posMs
+        val nowInActorClock = if (r.actor == myId) now else now + clockOffset.value
+        val elapsed = (nowInActorClock - r.anchorTs).coerceAtLeast(0)
+        return r.posMs + (elapsed * r.speed).toLong()
+    }
+
+    fun filmOp(transform: (FilmRoomState) -> FilmRoomState) {
+        scope.launch {
+            var startedTitle: String? = null
+            updateStateSuspend { s ->
+                val old = s.filmRoom
+                val next = transform(old).copy(
+                    version = old.version + 1,
+                    updatedAt = System.currentTimeMillis(),
+                    actor = myId
+                )
+                if (!old.active && next.active) startedTitle = next.title
+                s.copy(filmRoom = next)
+            }
+            // 电影开始：提醒对方“快来一起看”
+            startedTitle?.let { title ->
+                sync.sendRoom("movie_invite", text = title)
+                sync.publishStateNow()
+            }
+        }
+    }
+
+    fun sendFilmChat(text: String) {
+        if (text.isBlank()) return
+        scope.launch {
+            val now = System.currentTimeMillis()
+            updateStateSuspend { s ->
+                s.copy(messages = (s.messages + Msg(
+                    id = Crypto.genId(), from = myId, ts = now, type = "film", text = text.trim()
+                )).takeLast(Merge.MAX_MESSAGES))
+            }
+            sync.publishStateNow()
+        }
+    }
+
+    fun addFilmRecord(title: String, url: String, durationSec: Long) {
+        val now = System.currentTimeMillis()
+        updateState { s ->
+            s.copy(filmHistory = (s.filmHistory + FilmRecord(
+                id = Crypto.genId(), title = title, url = url, date = todayString(),
+                durationSec = durationSec, from = myId, ts = now, updatedAt = now
+            )).takeLast(Merge.MAX_FILMS))
+        }
+    }
+
+    fun rateFilm(id: String, score: Int? = null, note: String? = null) {
+        updateState { s ->
+            s.copy(filmHistory = s.filmHistory.map { f ->
+                if (f.id != id) f else {
+                    val scores = if (score != null) f.scores + (myId to score) else f.scores
+                    val notes = if (note != null) f.notes + (myId to note) else f.notes
+                    f.copy(scores = scores, notes = notes, updatedAt = System.currentTimeMillis())
+                }
+            })
+        }
+    }
+
+    // ================= binding =================
+
+    fun createSpace(nickname: String, avatar: String, signature: String, spaceName: String, togetherSince: String) {
+        scope.launch {
+            val now = System.currentTimeMillis()
+            val uid = myId
+            store.nickname = nickname
+            store.avatar = avatar
+            store.signature = signature
+            store.spaceName = spaceName
+            val spaceId = Crypto.genSpaceId()
+            val key = Crypto.genSpaceKey()
+            val code = Crypto.genInviteCode()
+            store.spaceId = spaceId
+            store.spaceKeyB64 = Crypto.b64(key)
+            store.inviteCode = code
+            store.inviteExpiresAt = now + 24 * 3600_000L
+            store.inviteActive = true
+            store.partnerId = null
+            store.boundAt = 0
+            val me = Profile(
+                userId = uid, nickname = nickname, avatar = avatar, signature = signature,
+                tz = TimeZone.getDefault().id, updatedAt = now
+            )
+            val state = SharedState(
+                meta = SharedMeta(spaceName = spaceName, togetherSince = togetherSince, updatedAt = now),
+                profiles = mapOf(uid to me),
+                messages = listOf(Msg(
+                    id = Crypto.genId(), from = uid, ts = now, type = "system",
+                    text = "「${spaceName}」创建成功，等待 TA 加入～"
+                ))
+            )
+            _state.value = state
+            saveState(state)
+            hasSpace.value = true
+            partnerIdFlow.value = null
+            sync.configure()
+        }
+    }
+
+    fun regenerateInvite() {
+        scope.launch {
+            store.inviteCode = Crypto.genInviteCode()
+            store.inviteExpiresAt = System.currentTimeMillis() + 24 * 3600_000L
+            store.inviteActive = true
+            sync.configure()
+        }
+    }
+
+    fun revokeInvite() {
+        scope.launch {
+            store.inviteActive = false
+            store.inviteCode = null
+            sync.configure()
+        }
+    }
+
+    fun joinWithCode(rawCode: String) {
+        val code = Crypto.normalizeInviteCode(rawCode)
+        if (code.length != 8) {
+            joinUi.value = JoinUi.Failed("邀请码格式不对哦，应为 8 位字母数字")
+            return
+        }
+        val formatted = Crypto.formatInviteCode(code)
+        joinUi.value = JoinUi.Waiting(formatted)
+        sync.beginJoin(formatted, Profile(
+            userId = myId,
+            nickname = store.nickname.ifEmpty { "我" },
+            avatar = store.avatar,
+            signature = store.signature
+        ))
+    }
+
+    fun cancelJoin() {
+        sync.cancelJoin()
+        joinUi.value = JoinUi.Idle
+    }
+
+    suspend fun onJoinFailed(reason: String) {
+        joinUi.value = JoinUi.Failed(reason)
+        if (reason.contains("拒绝") || reason.contains("失效") || reason.contains("满") || reason.contains("绑定")) {
+            sync.cancelJoin()
+        }
+    }
+
+    fun approvePendingRequest() {
+        scope.launch {
+            val req = pendingRequest.value ?: return@launch
+            pendingRequest.value = null
+            val ok = sync.approveJoin(req)
+            if (!ok) {
+                toasts.tryEmit("同意失败，请检查网络后重试")
+                pendingRequest.value = req
+                return@launch
+            }
+            val now = System.currentTimeMillis()
+            store.partnerId = req.userId
+            store.boundAt = now
+            store.inviteActive = false
+            store.inviteCode = null
+            val partnerProfile = Profile(
+                userId = req.userId, nickname = req.nickname.ifEmpty { "TA" }, avatar = req.avatar,
+                signature = req.signature, tz = TimeZone.getDefault().id, updatedAt = now
+            )
+            val s = _state.value
+            val next = s.copy(
+                profiles = s.profiles + (req.userId to partnerProfile),
+                messages = s.messages + Msg(
+                    id = Crypto.genId(), from = req.userId, ts = now, type = "system",
+                    text = "从今天开始，这里只属于我们两个人。"
+                ),
+                events = s.events + TimelineEvent(
+                    id = Crypto.genId(), ts = now, title = "我们绑定啦 💗",
+                    note = "${myProfile().nickname} 和 ${partnerProfile.nickname} 的小窝正式营业",
+                    from = req.userId, updatedAt = now
+                )
+            )
+            _state.value = next
+            saveState(next)
+            partnerIdFlow.value = req.userId
+            sync.configure()
+            boundEvents.emit("bound")
+        }
+    }
+
+    fun rejectPendingRequest() {
+        scope.launch {
+            val req = pendingRequest.value ?: return@launch
+            pendingRequest.value = null
+            sync.rejectJoin(req, "对方拒绝了这次绑定")
+        }
+    }
+
+    suspend fun applyBoundSpace(bind: BindPayload) {
+        val now = System.currentTimeMillis()
+        store.spaceId = bind.spaceId
+        store.spaceKeyB64 = bind.spaceKey
+        store.partnerId = bind.inviter.userId
+        store.partnerName = bind.inviter.nickname
+        store.togetherSince = bind.meta.togetherSince
+        store.boundAt = now
+        store.inviteActive = false
+        store.inviteCode = null
+        val me = myProfile().copy(userId = myId, updatedAt = now)
+        val state = SharedState(
+            meta = bind.meta,
+            profiles = mapOf(myId to me, bind.inviter.userId to bind.inviter),
+            messages = listOf(Msg(
+                id = Crypto.genId(), from = bind.inviter.userId, ts = now, type = "system",
+                text = "从今天开始，这里只属于我们两个人。"
+            )),
+            events = listOf(TimelineEvent(
+                id = Crypto.genId(), ts = now, title = "我们绑定啦 💗",
+                note = "${bind.inviter.nickname} 和 ${me.nickname} 的小窝正式营业",
+                from = bind.inviter.userId, updatedAt = now
+            ))
+        )
+        _state.value = state
+        saveState(state)
+        hasSpace.value = true
+        partnerIdFlow.value = bind.inviter.userId
+        joinUi.value = JoinUi.Success
+        sync.configure()
+        boundEvents.emit("bound")
+    }
+
+    fun unbindByMe() {
+        scope.launch {
+            updateStateSuspend { it.copy(unbound = true, unboundAt = System.currentTimeMillis()) }
+            sync.publishStateNow()
+            delay(600)
+            cleanupLocalSpace("已完成解绑，原空间数据已从本机清除")
+        }
+    }
+
+    private suspend fun cleanupLocalSpace(reason: String) {
+        sync.shutdown()
+        store.clearSpace()
+        stateFile.delete()
+        blobsDir.listFiles()?.forEach { it.delete() }
+        videosDir.listFiles()?.forEach { it.delete() }
+        clearStreams(null)
+        blobProgress.value = emptyMap()
+        pendingBlobsFlow.value = emptySet()
+        videoImportProgress.value = -1f
+        _state.value = SharedState()
+        partnerPresence.value = null
+        partnerOnline.value = false
+        hasSpace.value = false
+        partnerIdFlow.value = null
+        joinUi.value = JoinUi.Idle
+        pendingRequest.value = null
+        connState.value = ConnState.DISCONNECTED
+        boundEvents.emit("unbound:$reason")
+    }
+
+    // ================= export =================
+
+    suspend fun exportZip(): File? {
+        return try {
+            val dir = File(app.cacheDir, "exports").apply { mkdirs() }
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val out = File(dir, "OurSpace_$stamp.zip")
+            ZipOutputStream(out.outputStream().buffered()).use { zos ->
+                zos.putNextEntry(ZipEntry("state.json"))
+                zos.write(AppJson.encodeToString(SharedState.serializer(), _state.value).toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("README.txt"))
+                zos.write("OurSpace 数据导出：state.json 为加密前的明文数据（仅本地导出），blobs/ 为照片与头像原图。".toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+                blobsDir.listFiles()?.forEach { f ->
+                    if (f.isFile) {
+                        zos.putNextEntry(ZipEntry("blobs/${f.name}"))
+                        f.inputStream().use { it.copyTo(zos) }
+                        zos.closeEntry()
+                    }
+                }
+            }
+            out
+        } catch (e: Exception) {
+            Log.w(tag, "exportZip", e)
+            null
+        }
+    }
+
+    companion object {
+        fun todayString(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    }
+}
+
+private fun todayString(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+val Context.repo: SpaceRepository get() = (applicationContext as App).repo
