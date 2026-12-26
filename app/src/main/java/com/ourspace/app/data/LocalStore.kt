@@ -62,7 +62,7 @@ class LocalStore(context: Context) {
 
     // ---- 外观设置 ----
     var themeId: String
-        get() = sp.getString("themeId", "sakura") ?: "sakura"
+        get() = sp.getString("themeId", "starsea") ?: "starsea"
         set(v) = sp.edit().putString("themeId", v).apply()
 
     var accentHex: String

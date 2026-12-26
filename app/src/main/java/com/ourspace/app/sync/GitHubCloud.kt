@@ -214,12 +214,48 @@ object GitHubCloud {
         return 0
     }
 
+    /** 更新清单（放在 GitHub Pages / CDN 上，国内可直连、不受 GitHub API 限流影响） */
+    private val manifestUrls = listOf(
+        "https://maijiajian.github.io/distant-app/latest.json",
+        "https://cdn.jsdelivr.net/gh/Maijiajian/distant-app@main/docs/latest.json",
+        "https://raw.githubusercontent.com/Maijiajian/distant-app/main/docs/latest.json"
+    )
+
+    private suspend fun fetchManifest(): UpdateInfo? {
+        for (base in manifestUrls) {
+            val url = if (base.contains("github.io")) "$base?t=${System.currentTimeMillis()}" else base
+            val req = Request.Builder().url(url).header("User-Agent", UA).build()
+            val r = exec(req)
+            if (r.code != 200 || r.bytes == null) continue
+            try {
+                val o = json.parseToJsonElement(String(r.bytes, Charsets.UTF_8)).jsonObject
+                val ver = o["version"]?.jsonPrimitive?.contentOrNull ?: continue
+                return UpdateInfo(
+                    version = ver.trim().trimStart('v', 'V'),
+                    notes = o["notes"]?.jsonPrimitive?.contentOrNull ?: "",
+                    assetId = 0L,
+                    browserUrl = o["apk"]?.jsonPrimitive?.contentOrNull ?: "",
+                    size = o["size"]?.jsonPrimitive?.longOrNull ?: 0L
+                )
+            } catch (_: Exception) {
+            }
+        }
+        return null
+    }
+
     suspend fun checkLatestRelease(repoStr: String, token: String): Result<UpdateInfo?> {
         if (repoStr.isBlank()) return Result.Fail("请先填写 GitHub 仓库（用户名/仓库名）")
+        // 1) 先读 Pages/CDN 上的 latest.json：国内网络基本都能连，省事又不会触发 GitHub API 限流
+        fetchManifest()?.let { info ->
+            return if (compareVersions(info.version, BuildConfig.VERSION_NAME) > 0) Result.Ok(info) else Result.Ok(null)
+        }
+        // 2) 回退到 GitHub API（有 Token 时更稳，额度也更高）
         val req = Request.Builder().url("https://api.github.com/repos/${repoStr.trim()}/releases/latest")
             .auth(token).header("User-Agent", UA).header("Accept", "application/vnd.github+json").build()
         val r = exec(req)
-        if (r.code == -1) return Result.Fail("网络错误：连不上 GitHub")
+        if (r.code == -1) return Result.Fail("网络错误：连不上更新服务（可换 WiFi / 流量再试，或检查是否开了拦截）")
+        if (r.code == 401) return Result.Fail("Token 无效或已过期（401）：请重新生成并保存")
+        if (r.code == 403) return Result.Fail("GitHub 接口被限流（403）：等一会儿再试，或填一个 Token")
         if (r.code == 404) return Result.Fail("该仓库还没有 Release：请在 GitHub 仓库里「创建 Release」并上传 APK 文件（标签写成 v1.3.0 这种格式）")
         if (r.code != 200 || r.bytes == null) return Result.Fail("检查更新失败：HTTP ${r.code}")
         return try {
@@ -243,17 +279,15 @@ object GitHubCloud {
         }
     }
 
-    suspend fun downloadApk(repoStr: String, token: String, info: UpdateInfo, dest: File, onProgress: (Float) -> Unit): Result<Unit> = withContext(Dispatchers.IO) {
+    private suspend fun downloadFrom(url: String, token: String, info: UpdateInfo, dest: File, onProgress: (Float) -> Unit): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             dest.parentFile?.mkdirs()
-            val url = if (token.isNotBlank() && info.assetId > 0) {
-                "https://api.github.com/repos/${repoStr.trim()}/releases/assets/${info.assetId}"
-            } else info.browserUrl
-            val req = Request.Builder().url(url).auth(token).header("User-Agent", UA)
-                .header("Accept", "application/octet-stream").build()
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext Result.Fail("下载失败：HTTP ${resp.code}")
-                val body = resp.body ?: return@withContext Result.Fail("下载失败：空响应")
+            val b = Request.Builder().url(url).header("User-Agent", UA).header("Accept", "application/octet-stream")
+            // 仅对 GitHub 自己的域名带 Token（不要泄露给 jsDelivr 等第三方 CDN）
+            if (token.isNotBlank() && (url.startsWith("https://api.github.com/") || url.startsWith("https://github.com/"))) b.auth(token)
+            http.newCall(b.build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext Result.Fail("HTTP ${resp.code}")
+                val body = resp.body ?: return@withContext Result.Fail("空响应")
                 val total = body.contentLength().let { if (it > 0) it else info.size }
                 var done = 0L
                 var lastPct = -1
@@ -275,11 +309,29 @@ object GitHubCloud {
                         }
                     }
                 }
-                if (dest.length() < 1024 * 100) return@withContext Result.Fail("下载的安装包不完整")
+                if (dest.length() < 1024 * 100) return@withContext Result.Fail("下载不完整")
                 Result.Ok(Unit)
             }
         } catch (e: Exception) {
-            Result.Fail("下载失败：${e.message}")
+            Result.Fail(e.message ?: "网络错误")
         }
+    }
+
+    suspend fun downloadApk(repoStr: String, token: String, info: UpdateInfo, dest: File, onProgress: (Float) -> Unit): Result<Unit> {
+        val repo = repoStr.trim().ifBlank { "Maijiajian/distant-app" }
+        val candidates = ArrayList<String>()
+        if (token.isNotBlank() && info.assetId > 0) candidates.add("https://api.github.com/repos/$repo/releases/assets/${info.assetId}")
+        if (info.browserUrl.isNotBlank()) candidates.add(info.browserUrl)
+        // jsDelivr / Pages 镜像（国内网络通常可直连）
+        candidates.add("https://cdn.jsdelivr.net/gh/$repo@main/release/OurSpace-v${info.version}.apk")
+        candidates.add("https://maijiajian.github.io/distant-app/release/OurSpace-v${info.version}.apk")
+        var last = "下载失败"
+        for (u in candidates) {
+            when (val r = downloadFrom(u, token, info, dest, onProgress)) {
+                is Result.Ok -> return Result.Ok(Unit)
+                is Result.Fail -> last = r.reason
+            }
+        }
+        return Result.Fail("下载失败：$last（可换 WiFi / 流量再试）")
     }
 }

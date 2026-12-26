@@ -135,6 +135,11 @@ fun CuteBackground(
             initialValue = 0f, targetValue = 1f,
             animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing), RepeatMode.Reverse), label = "drift"
         )
+        // 偶尔划过的流星（与网页版一致）
+        val shoot by transition.animateFloat(
+            initialValue = 0f, targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(12000, easing = LinearEasing), RepeatMode.Restart), label = "shoot"
+        )
         androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
             val rnd = Random(42)
             repeat(26) { i ->
@@ -166,6 +171,22 @@ fun CuteBackground(
                 radius = size.width * 0.45f,
                 center = Offset(size.width * 0.78f, size.height * 0.18f)
             )
+            // 流星：每 12 秒划过一次
+            if (animateNow && c.dark && shoot > 0.82f) {
+                val t = (shoot - 0.82f) / 0.18f
+                val sx = size.width * (-0.15f + t * 1.3f)
+                val sy = size.height * (0.08f + t * 0.28f)
+                val tail = size.width * 0.16f
+                val fade = (1f - t).coerceIn(0f, 1f)
+                drawLine(
+                    brush = Brush.linearGradient(
+                        listOf(Color.Transparent, Color.White.copy(alpha = 0.95f * fade), Color(0xFFBEE4FF).copy(alpha = fade)),
+                        start = Offset(sx - tail, sy - tail * 0.28f), end = Offset(sx, sy)
+                    ),
+                    start = Offset(sx - tail, sy - tail * 0.28f), end = Offset(sx, sy), strokeWidth = 2.4f
+                )
+                drawCircle(Color.White.copy(alpha = fade), radius = 2.6f, center = Offset(sx, sy))
+            }
         }
         content()
     }

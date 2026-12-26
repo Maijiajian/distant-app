@@ -33,6 +33,17 @@ data class CutePalette(
     val navBg: Color
 )
 
+/** 与网页版一致的宇宙星空配色（默认主题） */
+val StarSeaPalette = CutePalette(
+    id = "starsea", name = "星海漫步", emoji = "🌌", dark = true,
+    bgTop = Color(0xFF080C24), bgMid = Color(0xFF0F1540), bgBottom = Color(0xFF1B1250),
+    card = Color(0xFF1C2458), cardBorder = Color(0xFF2A3468),
+    primary = Color(0xFF7BD8FF), primaryDeep = Color(0xFF4FC3FF),
+    secondary = Color(0xFFA78BFA), accent = Color(0xFFFFD27A),
+    text = Color(0xFFEAEFFF), sub = Color(0xFF9AA6DC),
+    bubbleMe = Color(0xFF4FA8FF), bubbleOther = Color(0xFF262E5F), navBg = Color(0xFF121842)
+)
+
 val SakuraPalette = CutePalette(
     id = "sakura", name = "樱粉奶糖", emoji = "🌸", dark = false,
     bgTop = Color(0xFFFFF2F8), bgMid = Color(0xFFFFE5F0), bgBottom = Color(0xFFEDE5FF),
@@ -83,17 +94,17 @@ val NightPalette = CutePalette(
     bubbleMe = Color(0xFF9B6DB8), bubbleOther = Color(0xFF4A3F5A), navBg = Color(0xFF2A2334)
 )
 
-val AllPalettes = listOf(SakuraPalette, StarryPalette, MintPalette, WarmPalette, NightPalette)
+val AllPalettes = listOf(StarSeaPalette, SakuraPalette, StarryPalette, MintPalette, WarmPalette, NightPalette)
 
 val AccentPresets = listOf(
-    "#FF8FB1" to "樱粉", "#FF9F7E" to "蜜桃", "#FFC46B" to "奶油黄", "#7ED6A5" to "抹茶",
+    "#7BD8FF" to "星海青", "#FF8FB1" to "樱粉", "#FF9F7E" to "蜜桃", "#FFC46B" to "奶油黄", "#7ED6A5" to "抹茶",
     "#6EC5F0" to "晴空蓝", "#A78BFA" to "葡萄紫", "#F27FA5" to "玫瑰", "#5CCFB0" to "薄荷"
 )
 
-val LocalCute = staticCompositionLocalOf { SakuraPalette }
+val LocalCute = staticCompositionLocalOf { StarSeaPalette }
 val LocalReduceMotion = staticCompositionLocalOf { false }
 
-fun paletteById(id: String): CutePalette = AllPalettes.firstOrNull { it.id == id } ?: SakuraPalette
+fun paletteById(id: String): CutePalette = AllPalettes.firstOrNull { it.id == id } ?: StarSeaPalette
 
 fun parseHexColor(hex: String): Color? = try {
     if (hex.isBlank()) null else Color(android.graphics.Color.parseColor(hex))

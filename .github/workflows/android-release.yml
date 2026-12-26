@@ -76,7 +76,9 @@ jobs:
         id: ver
         run: |
           VERSION=$(grep -oE 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -1 | sed -E 's/.*"([^"]+)"/\1/')
+          TAG="${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           cp app/build/outputs/apk/release/app-release.apk "app/build/outputs/apk/release/OurSpace-v${VERSION}.apk"
           ls -lh app/build/outputs/apk/release/
 
@@ -99,3 +101,33 @@ jobs:
             - 🔄 已装旧版本的 App 打开时会自动弹窗提醒更新，覆盖安装即可，聊天 / 照片 / 空间数据都会保留
           files: app/build/outputs/apk/release/OurSpace-v${{ steps.ver.outputs.version }}.apk
           fail_on_unmatched_files: true
+
+      # 更新清单 + APK 镜像：让 App 在「连不上 api.github.com」的国内网络也能检查更新、下载安装包
+      - name: Publish update manifest + APK mirror
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          set -e
+          git fetch origin main
+          git checkout -B main origin/main
+          mkdir -p release docs/release
+          rm -f release/OurSpace-v*.apk docs/release/OurSpace-v*.apk
+          cp app/build/outputs/apk/release/OurSpace-v${VERSION}.apk "release/OurSpace-v${VERSION}.apk"
+          cp app/build/outputs/apk/release/OurSpace-v${VERSION}.apk "docs/release/OurSpace-v${VERSION}.apk"
+          SIZE=$(stat -c%s "release/OurSpace-v${VERSION}.apk")
+          cat > docs/latest.json <<EOF
+          {
+            "version": "${VERSION}",
+            "size": ${SIZE},
+            "apk": "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/OurSpace-v${VERSION}.apk",
+            "mirror": "https://maijiajian.github.io/distant-app/release/OurSpace-v${VERSION}.apk",
+            "page": "https://maijiajian.github.io/distant-app/",
+            "notes": "OurSpace v${VERSION}（自动构建发布 ✅）覆盖安装即可，聊天 / 照片 / 空间数据都会保留"
+          }
+          EOF
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A release docs/latest.json docs/release
+          git commit -m "chore: publish v${VERSION} (latest.json + apk mirror)" || echo "nothing to commit"
+          git push origin HEAD:main
