@@ -14,6 +14,7 @@
 | `app.js` | 界面与同步引擎（绑定握手、照片分片、位置、影院同步、弹幕…） |
 | `manifest.webmanifest`、`icon-*.png` | PWA（可添加到主屏幕） |
 | `interop-vector.json`、`web-interop-test.js` | JS ↔ Kotlin 互通测试向量与校验脚本（`node docs/web-interop-test.js`） |
+| `e2e-join-test.js` | Node 端模拟「加入方」的互通测试：`node docs/e2e-join-test.js <邀请码>`，配合网页里创建的邀请码可验证 握手 → 绑定 → 加密状态同步 全流程 |
 
 ## 开启 GitHub Pages
 
