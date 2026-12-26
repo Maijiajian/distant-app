@@ -1553,10 +1553,17 @@
     }
   }
 
+  function mascotScene() {
+    return '<svg class="mascot-scene" viewBox="0 0 230 132" role="img" aria-label="兔兔和猫猫">' +
+      '<use href="#m-bunny" x="2" y="8" width="114" height="114"/>' +
+      '<use href="#m-heart" x="86" y="28" width="58" height="58"/>' +
+      '<use href="#m-cat" x="114" y="6" width="114" height="114"/>' +
+      '</svg>';
+  }
   function welcomeHtml() {
     return '<div class="welcome-hero">' +
-      '<div class="welcome-art">🐰💞🐱</div>' +
-      '<div class="big">OurSpace</div>' +
+      '<div class="welcome-art">' + mascotScene() + '</div>' +
+      '<div class="brand"><span class="logo-mark">💗</span><span class="big">OurSpace</span></div>' +
       '<div class="sub mt6">两个人专属的小宇宙 · 异地也能一起看片、留照片、看同一片天空</div>' +
       '</div>' +
       '<div class="card"><div class="sec">✨ 我们能做的事</div>' +
@@ -1590,7 +1597,7 @@
   function inviteHtml() {
     var code = S.space.inviteCode || '';
     var reqs = S.inviteRequests || [];
-    var h = '<div class="topbar"><div class="grow"><div class="title">等 TA 进来 💌</div><div class="sub">' + esc(connText()) + '</div></div>' +
+    var h = '<div class="topbar"><div class="logo-mark">💌</div><div class="grow"><div class="title">等 TA 进来</div><div class="sub">' + esc(connText()) + '</div></div>' +
       '<button class="round-btn" data-act="refresh">🔄</button></div>';
     h += '<div class="ticket"><div class="small" style="opacity:.92">把这串邀请码 / 链接发给 TA</div>' +
       '<div class="invite-code">' + esc(code) + '</div>' +
@@ -1657,6 +1664,7 @@
     var meta = S.state.meta || {};
     var title = S.tab === 0 ? (meta.spaceName || '我们的星河小屋') : TAB_META[S.tab][1];
     return '<div class="topbar">' +
+      '<div class="logo-mark">' + TAB_META[S.tab][0] + '</div>' +
       '<div class="grow"><div class="title">' + esc(title) + '</div><div class="sub">' + esc(connText()) + '</div></div>' +
       '<button class="round-btn" data-act="open-chat">💬</button>' +
       '<button class="round-btn" data-act="refresh">🔄</button>' +
@@ -2139,7 +2147,7 @@
         break;
       }
       case 'reject': rejectJoin(arg); break;
-      case 'enter-space': S.view = (S.space && S.space.partnerId) ? 'main' : 'invite'; render(); break;
+      case 'enter-space': S.view = 'main'; S.tab = 0; render(); break;
       case 'do-join': startJoin(); break;
       case 'cancel-join': cancelJoin(); break;
       case 'enter-main': S.view = 'main'; S.tab = 0; render(); break;
