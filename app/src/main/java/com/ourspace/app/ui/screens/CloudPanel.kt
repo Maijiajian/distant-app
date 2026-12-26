@@ -155,7 +155,7 @@ fun CloudPanelDialog(repo: SpaceRepository, onDismiss: () -> Unit) {
                 SectionTitle("检查更新", "🔄")
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "更新来源：本仓库的 GitHub Release。发版步骤：把新 APK 上传到 Release 并把标签写成 v1.3.0 这种格式，App 就会提示更新并自动下载安装（覆盖安装，数据不受影响）。",
+                    "更新来源：本仓库的 GitHub Release。每次发版会自动构建并发布 APK（推送 v* 标签 → GitHub Actions 自动打包 + 发布 Release）；App 每次启动会静默检查一次，发现新版本会弹窗提醒，一键覆盖安装，数据不受影响。",
                     color = c.sub, fontSize = 10.sp, lineHeight = 15.sp
                 )
                 Spacer(Modifier.height(8.dp))

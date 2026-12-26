@@ -1,0 +1,90 @@
+name: Android Release
+
+# 推送 v* 标签（或手动触发）时：
+#   1. 用 JDK17 + Android SDK 35 构建正式签名 APK
+#   2. 自动创建 GitHub Release 并上传 APK
+#   3. 已安装的 App 每次启动会自动检查 latest Release，发现新版本弹窗提醒一键覆盖更新
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '版本标签（例如 v1.3.4，需与 build.gradle.kts 的 versionName 一致）'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android platform 35
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+
+      - name: Restore signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          mkdir -p app/keystore
+          echo "$KEYSTORE_B64" | base64 -d > app/keystore/ourspace.jks
+          {
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyAlias=${KEY_ALIAS:-ourspace}"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > keystore.properties
+          ls -l app/keystore/ourspace.jks
+
+      - name: Build release APK
+        run: gradle :app:assembleRelease --no-daemon --console=plain
+
+      - name: Prepare artifact
+        id: ver
+        run: |
+          VERSION=$(grep -oE 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -1 | sed -E 's/.*"([^"]+)"/\1/')
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          cp app/build/outputs/apk/release/app-release.apk "app/build/outputs/apk/release/OurSpace-v${VERSION}.apk"
+          ls -lh app/build/outputs/apk/release/
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OurSpace-v${{ steps.ver.outputs.version }}
+          path: app/build/outputs/apk/release/OurSpace-v${{ steps.ver.outputs.version }}.apk
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+          name: OurSpace v${{ steps.ver.outputs.version }}
+          body: |
+            OurSpace 双人专属空间 v${{ steps.ver.outputs.version }}（自动构建发布 ✅）
+
+            - 🌌 网页版（免安装，与 App 数据互通）：https://maijiajian.github.io/distant-app/
+            - 📱 安装包：本页下方 Assets 里的 `OurSpace-v${{ steps.ver.outputs.version }}.apk`
+            - 🔄 已装旧版本的 App 打开时会自动弹窗提醒更新，覆盖安装即可，聊天 / 照片 / 空间数据都会保留
+          files: app/build/outputs/apk/release/OurSpace-v${{ steps.ver.outputs.version }}.apk
+          fail_on_unmatched_files: true

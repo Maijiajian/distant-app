@@ -156,6 +156,20 @@ class LocalStore(context: Context) {
         get() = sp.getStringSet("ghUploadedPhotos", emptySet()) ?: emptySet()
         set(v) = sp.edit().putStringSet("ghUploadedPhotos", v).apply()
 
+    // ---- 还没绑定对方时，是否已经选择「先进入空间逛逛」（记住选择，下次启动直接进空间）----
+    var enteredAnyway: Boolean
+        get() = sp.getBoolean("enteredAnyway", false)
+        set(v) = sp.edit().putBoolean("enteredAnyway", v).apply()
+
+    // ---- 自动更新提醒 ----
+    var updateSkippedVersion: String
+        get() = sp.getString("updateSkipped", "") ?: ""
+        set(v) = sp.edit().putString("updateSkipped", v).apply()
+
+    var updateLastCheckAt: Long
+        get() = sp.getLong("updateLastCheckAt", 0)
+        set(v) = sp.edit().putLong("updateLastCheckAt", v).apply()
+
     fun clearSpace() {
         sp.edit()
             .remove("spaceId").remove("spaceKey").remove("partnerId").remove("boundAt")

@@ -137,6 +137,8 @@ class SpaceRepository(app: Application) {
                 recomputePartnerOnline()
             }
         }
+        // 启动后自动检查新版本（节流 6 小时）
+        autoCheckUpdate()
     }
 
     private fun loadState() {
@@ -166,6 +168,41 @@ class SpaceRepository(app: Application) {
     }
 
     // ================= GitHub 云备份 & 恢复 & 更新 =================
+
+    /** 自动检查到的新版本（非空时全局弹「发现新版本」提醒） */
+    val updateAvailable = MutableStateFlow<com.ourspace.app.sync.GitHubCloud.UpdateInfo?>(null)
+    private var updateCheckJob: Job? = null
+
+    /**
+     * 自动检查更新：每 6 小时最多查一次（force=true 可强制刷新）。
+     * 读取仓库 latest Release；发现比当前 versionName 新的版本就提醒，同一版本点过「稍后」就不再打扰。
+     */
+    fun autoCheckUpdate(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - store.updateLastCheckAt < 6 * 3600_000L) return
+        if (updateCheckJob?.isActive == true) return
+        store.updateLastCheckAt = now
+        val repoStr = store.ghRepo.ifBlank { DEFAULT_GH_REPO }
+        updateCheckJob = scope.launch {
+            when (val r = com.ourspace.app.sync.GitHubCloud.checkLatestRelease(repoStr, store.ghToken)) {
+                is com.ourspace.app.sync.GitHubCloud.Result.Ok -> {
+                    val info = r.value
+                    if (info != null && info.version != store.updateSkippedVersion) updateAvailable.value = info
+                }
+                else -> {}
+            }
+        }
+    }
+
+    /** 稍后提醒：记住这个版本，下个新版本再提醒 */
+    fun snoozeUpdate() {
+        updateAvailable.value?.let { store.updateSkippedVersion = it.version }
+        updateAvailable.value = null
+    }
+
+    fun dismissUpdate() {
+        updateAvailable.value = null
+    }
 
     private var cloudJob: Job? = null
 
@@ -1106,6 +1143,7 @@ class SpaceRepository(app: Application) {
     }
 
     companion object {
+        const val DEFAULT_GH_REPO = "Maijiajian/distant-app"
         fun todayString(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
     }
 }

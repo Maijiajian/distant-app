@@ -72,6 +72,24 @@
    ```
 4. 单测：`gradle :app:testDebugUnitTest`
 
+## 🚀 发版（自动构建 + 自动提醒更新）
+
+每个版本自动出安装包、自动提醒更新，流程只有三步：
+
+```bash
+# 1. 改版本号（app/build.gradle.kts 里的 versionCode / versionName，例如 8 / 1.3.4）
+# 2. 提交并推送代码
+git add -A && git commit -m "release: v1.3.4" && git push
+# 3. 打标签并推送 → GitHub Actions 自动构建正式签名 APK 并发布 Release
+git tag v1.3.4 && git push origin v1.3.4
+```
+
+- 工作流：[`.github/workflows/android-release.yml`](./.github/workflows/android-release.yml)
+- 签名密钥保存在仓库 Actions Secrets（`KEYSTORE_B64` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` / `KEY_PASSWORD`），不进入源码
+- 构建完成后 Release 里会出现 `OurSpace-vX.Y.Z.apk`（同时可在 Actions 的 Artifacts 下载）
+- **App 自动提醒更新**：App 启动 / 回到前台时会静默调用 GitHub `releases/latest`（6 小时节流），发现比当前 `versionName` 新的版本就弹出「🎉 发现新版本」对话框，一键下载并覆盖安装（同签名，数据保留）；「稍后提醒」只静音该版本
+- 网页版推 `main` 即自动更新（GitHub Pages），始终是最新版
+
 ## 📄 文档
 
 - 使用者说明：[使用说明.md](./使用说明.md)

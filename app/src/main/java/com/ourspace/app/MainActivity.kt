@@ -22,10 +22,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ourspace.app.core.ApkUpdater
 import com.ourspace.app.data.SpaceRepository
+import com.ourspace.app.sync.GitHubCloud
 import com.ourspace.app.ui.components.AvatarView
 import com.ourspace.app.ui.components.CuteDialog
 import com.ourspace.app.ui.screens.BindSuccessScreen
@@ -37,6 +40,8 @@ import com.ourspace.app.ui.screens.MainScaffold
 import com.ourspace.app.ui.screens.WelcomeScreen
 import com.ourspace.app.ui.theme.CuteTheme
 import com.ourspace.app.ui.theme.LocalCute
+import kotlinx.coroutines.launch
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     private var deepLinkCode by mutableStateOf("")
@@ -45,6 +50,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         com.ourspace.app.core.AppState.foreground = true
+        (application as App).repo.autoCheckUpdate()
     }
 
     override fun onStop() {
@@ -99,7 +105,11 @@ fun OurSpaceApp(repo: SpaceRepository, initialCode: String, onConsumed: () -> Un
         val partnerId by repo.partnerIdFlow.collectAsState()
         val pending by repo.pendingRequest.collectAsState()
         var onboard by remember { mutableStateOf("welcome") }
-        var enteredAnyway by remember { mutableStateOf(false) }
+        var enteredAnyway by remember { mutableStateOf(repo.store.enteredAnyway) }
+        val enterAnyway: () -> Unit = {
+            enteredAnyway = true
+            repo.store.enteredAnyway = true
+        }
         var showSuccess by remember { mutableStateOf(false) }
         var infoMsg by remember { mutableStateOf("") }
         var showChat by remember { mutableStateOf(false) }
@@ -123,10 +133,12 @@ fun OurSpaceApp(repo: SpaceRepository, initialCode: String, onConsumed: () -> Un
                     ev == "bound" -> {
                         showSuccess = true
                         enteredAnyway = false
+                        repo.store.enteredAnyway = false
                     }
                     ev.startsWith("unbound:") -> {
                         showSuccess = false
                         enteredAnyway = false
+                        repo.store.enteredAnyway = false
                         showChat = false
                         onboard = "welcome"
                         infoMsg = ev.removePrefix("unbound:")
@@ -154,16 +166,19 @@ fun OurSpaceApp(repo: SpaceRepository, initialCode: String, onConsumed: () -> Un
                         joinCode = ""
                         onboard = "welcome"
                     })
-                    "invite" -> InviteScreen(repo, onEnterAnyway = { enteredAnyway = true })
+                    "invite" -> InviteScreen(repo, onEnterAnyway = enterAnyway)
                     else -> WelcomeScreen(
                         repo, infoMsg,
                         onCreate = { onboard = "create" },
                         onJoin = { onboard = "join" }
                     )
                 }
-                partnerId == null && !enteredAnyway -> InviteScreen(repo, onEnterAnyway = { enteredAnyway = true })
+                partnerId == null && !enteredAnyway -> InviteScreen(repo, onEnterAnyway = enterAnyway)
                 showChat -> ChatScreen(repo, onBack = { showChat = false })
-                else -> MainScaffold(repo, onOpenChat = { showChat = true }, onOpenInvite = { enteredAnyway = false })
+                else -> MainScaffold(repo, onOpenChat = { showChat = true }, onOpenInvite = {
+                    enteredAnyway = false
+                    repo.store.enteredAnyway = false
+                })
             }
         }
 
@@ -187,6 +202,9 @@ fun OurSpaceApp(repo: SpaceRepository, initialCode: String, onConsumed: () -> Un
             }
         }
 
+        val updateInfo by repo.updateAvailable.collectAsState()
+        updateInfo?.let { info -> UpdateDialog(repo, info) }
+
         pending?.let { req ->
             val c = LocalCute.current
             CuteDialog(
@@ -205,6 +223,50 @@ fun OurSpaceApp(repo: SpaceRepository, initialCode: String, onConsumed: () -> Un
                     }
                 }
             }
+        }
+    }
+}
+
+/** 自动更新提醒：启动/回到前台时检查 GitHub Release，有新版本就弹窗，一键下载并覆盖安装（数据保留） */
+@Composable
+private fun UpdateDialog(repo: SpaceRepository, info: GitHubCloud.UpdateInfo) {
+    val ctx = LocalContext.current
+    val c = LocalCute.current
+    var downloading by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf(0f) }
+    var msg by remember { mutableStateOf("") }
+    val sizeMb = "%.1f".format(info.size / 1048576.0)
+    CuteDialog(
+        title = "发现新版本 v${info.version}", emoji = "🎉",
+        text = "有新的安装包可以更新啦～覆盖安装即可，聊天 / 照片 / 空间数据都会保留 💗" +
+            (if (info.notes.isNotBlank()) "\n\n" + info.notes.take(220) else ""),
+        confirmText = if (downloading) "正在下载 ${(progress * 100).toInt()}%" else "立即更新（${sizeMb} MB）",
+        dismissText = "稍后提醒",
+        onConfirm = {
+            if (downloading) return@CuteDialog
+            downloading = true
+            progress = 0f
+            msg = ""
+            val repoStr = repo.store.ghRepo.ifBlank { SpaceRepository.DEFAULT_GH_REPO }
+            repo.scope.launch {
+                val dest = File(ctx.cacheDir, "update/OurSpace-${info.version}.apk")
+                when (val r = GitHubCloud.downloadApk(repoStr, repo.store.ghToken, info, dest, { p -> progress = p })) {
+                    is GitHubCloud.Result.Ok -> {
+                        downloading = false
+                        val need = ApkUpdater.install(ctx, dest)
+                        if (need != null) msg = need else repo.dismissUpdate()
+                    }
+                    is GitHubCloud.Result.Fail -> {
+                        downloading = false
+                        msg = r.reason
+                    }
+                }
+            }
+        },
+        onDismiss = { if (!downloading) repo.snoozeUpdate() }
+    ) {
+        if (msg.isNotEmpty()) {
+            Text(msg, color = c.sub, fontSize = 11.sp, modifier = Modifier.padding(top = 10.dp))
         }
     }
 }
