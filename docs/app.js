@@ -90,7 +90,7 @@
     }, ms || 2400);
   }
   function hearts(n) {
-    var arr = ['💗', '💕', '✨', '💖', '🌸'];
+    var arr = ['⭐', '💫', '✨', '💙', '🪐'];
     for (var i = 0; i < (n || 8); i++) {
       var s = document.createElement('span');
       s.textContent = arr[i % arr.length];
@@ -170,7 +170,7 @@
     return Object.assign({
       userId: S.id.userId, nickname: S.id.nickname || '小星', avatar: S.id.avatar || 'bunny',
       birthday: '', city: S.city || '', tz: C.tzId(), signature: S.id.signature || '',
-      status: 'online', statusText: '', favColor: '#FF9EBB'
+      status: 'online', statusText: '', favColor: '#7BD8FF'
     }, old, { userId: S.id.userId, updatedAt: Date.now() });
   }
   function profileOf(uid) { return (S.state && S.state.profiles && S.state.profiles[uid]) || null; }
@@ -544,7 +544,7 @@
           [req.userId]: Object.assign({}, {
             userId: req.userId, nickname: req.nickname || 'TA', avatar: req.avatar || 'bunny',
             birthday: '', city: '', tz: '', signature: req.signature || '', status: 'online',
-            statusText: '', favColor: '#FF9EBB', updatedAt: now
+            statusText: '', favColor: '#7BD8FF', updatedAt: now
           })
         }),
         messages: (S.state.messages || []).concat([{ id: C.genId(), from: req.userId, ts: now, type: 'system', text: '我们绑定成功啦 💗', extra: '' }]).slice(-150)
@@ -1554,10 +1554,15 @@
   }
 
   function mascotScene() {
-    return '<svg class="mascot-scene" viewBox="0 0 230 132" role="img" aria-label="兔兔和猫猫">' +
-      '<use href="#m-bunny" x="2" y="8" width="114" height="114"/>' +
-      '<use href="#m-heart" x="86" y="28" width="58" height="58"/>' +
-      '<use href="#m-cat" x="114" y="6" width="114" height="114"/>' +
+    return '<svg class="mascot-scene" viewBox="0 0 240 140" role="img" aria-label="兔兔和猫猫在星空下看月亮">' +
+      '<use href="#m-moon" x="84" y="-10" width="88" height="88" opacity=".92"/>' +
+      '<use href="#m-sparkle" x="12" y="6" width="20" height="20" style="color:#FFD27A"/>' +
+      '<use href="#m-sparkle" x="214" y="14" width="15" height="15" style="color:#8FE8FF"/>' +
+      '<use href="#m-sparkle" x="198" y="98" width="13" height="13" style="color:#FFD27A"/>' +
+      '<use href="#m-sparkle" x="28" y="106" width="12" height="12" style="color:#C4B0FF"/>' +
+      '<use href="#m-bunny" x="0" y="18" width="116" height="116"/>' +
+      '<use href="#m-heart" x="88" y="34" width="56" height="56"/>' +
+      '<use href="#m-cat" x="116" y="16" width="116" height="116"/>' +
       '</svg>';
   }
   function welcomeHtml() {
@@ -2107,7 +2112,7 @@
       inner = '<h3>💔 解除绑定</h3>' +
         '<div class="muted">解除后这个空间会从本机清除，对方也会收到通知，照片与记录会一起消失（可先「导出数据」备份）。确定吗？</div>' +
         '<div class="row mt14"><button class="btn ghost" data-act="close-modal">再想想</button>' +
-        '<button class="btn" data-act="unbind-confirm" style="background:linear-gradient(90deg,#FF6E9C,#E05575)">确定解绑</button></div>';
+        '<button class="btn" data-act="unbind-confirm" style="background:linear-gradient(90deg,#FF6B8A,#C74B6B)">确定解绑</button></div>';
     }
     return '<div class="modal-mask" data-act="close-modal"><div class="modal">' + inner + '</div></div>';
   }

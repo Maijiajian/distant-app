@@ -4,55 +4,68 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
   <title>OurSpace · 双人专属空间</title>
-  <meta name="theme-color" content="#FFE9F3">
-  <meta name="description" content="OurSpace 双人专属空间：端到端加密的照片墙、一起看片、位置共享、纪念日，与 Android App 数据互通。">
+  <meta name="theme-color" content="#0F1540">
+  <meta name="description" content="OurSpace 双人专属空间：星空下的小宇宙，端到端加密的照片墙、一起看片、位置共享、纪念日，与 Android App 数据互通。">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=7">
 </head>
 <body>
-  <!-- 背景装饰：会轻轻飘动的小云朵 / 星星 / 爱心 -->
+  <!-- 星空：两层缓慢闪烁的星点 -->
+  <div id="starfield" aria-hidden="true"></div>
+  <!-- 背景里慢慢飘的月亮 / 星星 / 行星 / 流星 -->
   <div id="bg-decor" aria-hidden="true">
-    <span class="d1">☁️</span><span class="d2">⭐</span><span class="d3">💗</span><span class="d4">🌸</span>
-    <span class="d5">✨</span><span class="d6">☁️</span><span class="d7">🐾</span>
+    <span class="d1">🌙</span><span class="d2">⭐</span><span class="d3">🪐</span><span class="d4">✨</span>
+    <span class="d5">☄️</span><span class="d6">🌌</span><span class="d7">🫧</span>
   </div>
 
-  <!-- 可爱小吉祥物 SVG（兔兔 / 猫猫 / 爱心 / 闪光），页面里用 <use> 引用 -->
+  <!-- 可爱小吉祥物 SVG（兔兔 / 猫猫 / 星心 / 月亮 / 闪光），页面里用 <use> 引用 -->
   <svg width="0" height="0" style="position:absolute;left:-9999px" aria-hidden="true" focusable="false">
     <defs>
       <symbol id="m-bunny" viewBox="0 0 120 120">
-        <ellipse cx="42" cy="32" rx="12" ry="27" fill="#FFF6FA" stroke="#F3C4D8" stroke-width="3" transform="rotate(-9 42 32)"/>
-        <ellipse cx="42" cy="34" rx="6" ry="17" fill="#FFD3E4" transform="rotate(-9 42 34)"/>
-        <ellipse cx="78" cy="32" rx="12" ry="27" fill="#FFF6FA" stroke="#F3C4D8" stroke-width="3" transform="rotate(9 78 32)"/>
-        <ellipse cx="78" cy="34" rx="6" ry="17" fill="#FFD3E4" transform="rotate(9 78 34)"/>
-        <ellipse cx="60" cy="76" rx="41" ry="35" fill="#FFFBFD" stroke="#F3C4D8" stroke-width="3"/>
-        <circle cx="45" cy="72" r="5" fill="#5B4360"/><circle cx="46.8" cy="70.2" r="1.8" fill="#fff"/>
-        <circle cx="75" cy="72" r="5" fill="#5B4360"/><circle cx="76.8" cy="70.2" r="1.8" fill="#fff"/>
-        <ellipse cx="35" cy="84" rx="8" ry="5" fill="#FFC3D9" opacity=".85"/>
-        <ellipse cx="85" cy="84" rx="8" ry="5" fill="#FFC3D9" opacity=".85"/>
-        <path d="M58 79 h4 l-2 3 z" fill="#F290B2"/>
-        <path d="M60 82 q-4 6 -8 1 M60 82 q4 6 8 1" stroke="#C98BA3" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+        <ellipse cx="42" cy="32" rx="12" ry="27" fill="#F6F9FF" stroke="#C9D6FF" stroke-width="3" transform="rotate(-9 42 32)"/>
+        <ellipse cx="42" cy="34" rx="6" ry="17" fill="#DCE6FF" transform="rotate(-9 42 34)"/>
+        <ellipse cx="78" cy="32" rx="12" ry="27" fill="#F6F9FF" stroke="#C9D6FF" stroke-width="3" transform="rotate(9 78 32)"/>
+        <ellipse cx="78" cy="34" rx="6" ry="17" fill="#DCE6FF" transform="rotate(9 78 34)"/>
+        <ellipse cx="60" cy="76" rx="41" ry="35" fill="#FCFDFF" stroke="#C9D6FF" stroke-width="3"/>
+        <circle cx="45" cy="72" r="5" fill="#2B315E"/><circle cx="46.8" cy="70.2" r="1.8" fill="#fff"/>
+        <circle cx="75" cy="72" r="5" fill="#2B315E"/><circle cx="76.8" cy="70.2" r="1.8" fill="#fff"/>
+        <ellipse cx="35" cy="84" rx="8" ry="5" fill="#FFC9A8" opacity=".9"/>
+        <ellipse cx="85" cy="84" rx="8" ry="5" fill="#FFC9A8" opacity=".9"/>
+        <path d="M58 79 h4 l-2 3 z" fill="#FF9F8A"/>
+        <path d="M60 82 q-4 6 -8 1 M60 82 q4 6 8 1" stroke="#A992C4" stroke-width="2.4" fill="none" stroke-linecap="round"/>
       </symbol>
       <symbol id="m-cat" viewBox="0 0 120 120">
-        <path d="M28 48 L34 16 L60 34 Z" fill="#FFF8F0" stroke="#EFC7A4" stroke-width="3" stroke-linejoin="round"/>
-        <path d="M92 48 L86 16 L60 34 Z" fill="#FFF8F0" stroke="#EFC7A4" stroke-width="3" stroke-linejoin="round"/>
-        <path d="M36 40 L39 24 L52 34 Z" fill="#FFD3E0"/>
-        <path d="M84 40 L81 24 L68 34 Z" fill="#FFD3E0"/>
-        <ellipse cx="60" cy="72" rx="41" ry="33" fill="#FFFBF5" stroke="#EFC7A4" stroke-width="3"/>
-        <path d="M42 68 q6 -7 12 0" stroke="#5B4360" stroke-width="3.2" fill="none" stroke-linecap="round"/>
-        <path d="M66 68 q6 -7 12 0" stroke="#5B4360" stroke-width="3.2" fill="none" stroke-linecap="round"/>
-        <ellipse cx="35" cy="80" rx="7.5" ry="4.6" fill="#FFC3D9" opacity=".8"/>
-        <ellipse cx="85" cy="80" rx="7.5" ry="4.6" fill="#FFC3D9" opacity=".8"/>
-        <path d="M58 75 h4 l-2 3 z" fill="#F290B2"/>
-        <path d="M60 78 q-4 6 -8 1 M60 78 q4 6 8 1" stroke="#C98BA3" stroke-width="2.4" fill="none" stroke-linecap="round"/>
-        <path d="M14 68 h12 M14 78 h12 M94 68 h12 M94 78 h12" stroke="#E7B999" stroke-width="2.2" stroke-linecap="round" opacity=".75"/>
+        <path d="M28 48 L34 16 L60 34 Z" fill="#FFF8EC" stroke="#E9CBA4" stroke-width="3" stroke-linejoin="round"/>
+        <path d="M92 48 L86 16 L60 34 Z" fill="#FFF8EC" stroke="#E9CBA4" stroke-width="3" stroke-linejoin="round"/>
+        <path d="M36 40 L39 24 L52 34 Z" fill="#FFD8BC"/>
+        <path d="M84 40 L81 24 L68 34 Z" fill="#FFD8BC"/>
+        <ellipse cx="60" cy="72" rx="41" ry="33" fill="#FFFAF1" stroke="#E9CBA4" stroke-width="3"/>
+        <path d="M42 68 q6 -7 12 0" stroke="#2B315E" stroke-width="3.2" fill="none" stroke-linecap="round"/>
+        <path d="M66 68 q6 -7 12 0" stroke="#2B315E" stroke-width="3.2" fill="none" stroke-linecap="round"/>
+        <ellipse cx="35" cy="80" rx="7.5" ry="4.6" fill="#FFC9A8" opacity=".85"/>
+        <ellipse cx="85" cy="80" rx="7.5" ry="4.6" fill="#FFC9A8" opacity=".85"/>
+        <path d="M58 75 h4 l-2 3 z" fill="#FF9F8A"/>
+        <path d="M60 78 q-4 6 -8 1 M60 78 q4 6 8 1" stroke="#B096C4" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+        <path d="M14 68 h12 M14 78 h12 M94 68 h12 M94 78 h12" stroke="#DDBB93" stroke-width="2.2" stroke-linecap="round" opacity=".8"/>
       </symbol>
       <symbol id="m-heart" viewBox="0 0 120 120">
-        <path d="M60 100 C22 72 18 44 39 31 C52 23 60 34 60 41 C60 34 68 23 81 31 C102 44 98 72 60 100 Z" fill="#FF7FA8" stroke="#fff" stroke-width="5" stroke-linejoin="round"/>
-        <ellipse cx="46" cy="46" rx="8" ry="4.6" fill="#fff" opacity=".65" transform="rotate(-28 46 46)"/>
+        <path d="M60 100 C22 72 18 44 39 31 C52 23 60 34 60 41 C60 34 68 23 81 31 C102 44 98 72 60 100 Z" fill="#FFD27A" stroke="#FFF7E2" stroke-width="5" stroke-linejoin="round"/>
+        <ellipse cx="46" cy="46" rx="8" ry="4.6" fill="#fff" opacity=".7" transform="rotate(-28 46 46)"/>
+      </symbol>
+      <symbol id="m-moon" viewBox="0 0 120 120">
+        <defs>
+          <mask id="moonCut">
+            <rect width="120" height="120" fill="#000"/>
+            <circle cx="58" cy="62" r="46" fill="#fff"/>
+            <circle cx="80" cy="46" r="38" fill="#000"/>
+          </mask>
+        </defs>
+        <circle cx="58" cy="62" r="46" fill="#FFE08A" mask="url(#moonCut)"/>
+        <circle cx="36" cy="72" r="4" fill="#FFF3C4" opacity=".9"/>
       </symbol>
       <symbol id="m-sparkle" viewBox="0 0 24 24">
         <path d="M12 1.5 L14.6 9.4 L22.5 12 L14.6 14.6 L12 22.5 L9.4 14.6 L1.5 12 L9.4 9.4 Z" fill="currentColor"/>
@@ -64,8 +77,8 @@
   <div id="toasts"></div>
   <div id="hearts"></div>
   <input type="file" id="avatarInput" accept="image/*" class="hidden" style="position:fixed;left:-9999px">
-  <script src="core.js"></script>
+  <script src="core.js?v=7"></script>
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js"></script>
-  <script src="app.js"></script>
+  <script src="app.js?v=7"></script>
 </body>
 </html>
