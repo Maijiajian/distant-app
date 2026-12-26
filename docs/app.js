@@ -59,7 +59,9 @@
     weather: LS.get('os.weather', {}),
     lastPos: null, locBusy: false, photoBusy: false,
     createDraft: { avatar: 'bunny' },
-    placeDraft: null, lastPokeAt: 0
+    placeDraft: null, lastPokeAt: 0,
+    localVideo: null, vidAsm: {}, vidUrls: {}, vidRequested: {}, vidSent: {},
+    mapZoom: null, lastViewKey: ''
   };
   if (!S.id.nickname) S.id.nickname = '';
   LS.set('os.id', S.id);
@@ -355,6 +357,9 @@
       case 'blobreq':
         if (m.extra) uploadBlob(m.extra);
         break;
+      case 'vidreq':
+        if (S.localVideo && S.localVideo.id === (m.extra || '')) sendVideoChunks(S.localVideo.id, S.localVideo.bytes);
+        break;
       case 'movie_invite':
         S.movieBanner = m.text || '一部电影';
         toast('🎬 ' + name + ' 开始了《' + S.movieBanner + '》，快来一起看！', 4200);
@@ -377,12 +382,15 @@
     var blobId = rest.slice(0, i);
     var idx = parseInt(rest.slice(i + 1), 10);
     if (!isFinite(idx)) return;
-    if (blobId.indexOf('lvs_') === 0 || blobId.indexOf('vid_') === 0) return; // 实时同看/本地视频仅 App 支持
+    if (blobId.indexOf('lvs_') === 0) return; // App 端「边下边播」实时流分片，网页不支持这种流
+    // 自己发的分片会被 broker 回显给自己：本地待发送/本地视频直接忽略
+    if (S.pendingBlobs.indexOf(blobId) >= 0 || (S.localVideo && S.localVideo.id === blobId)) return;
     var dec = await C.aesDec(spaceKey(), payload, 'blob|' + blobId + '|' + idx);
     if (!dec || dec.length < 3) return;
     var total = C.readU16(dec, 0);
     if (total <= 0 || total > 60000) return;
     var data = dec.slice(2);
+    if (blobId.indexOf('vid_') === 0) { handleVideoChunk(blobId, idx, total, data); return; }
     var asm = S.assemblies[blobId];
     if (!asm || asm.total !== total) { asm = { total: total, parts: new Array(total), have: 0 }; S.assemblies[blobId] = asm; }
     if (asm.parts[idx] === undefined) { asm.parts[idx] = data; asm.have++; }
@@ -763,6 +771,97 @@
       S.sentAt[id] = now;
       uploadBlob(id);
     }
+  }
+
+  /* ---------- 本地视频：边播边传（96KB 分片走 blob 通道，格式与 App 的 [total][data] 一致） ---------- */
+  var VCHUNK = 96 * 1024;
+  function handleVideoChunk(blobId, idx, total, data) {
+    var asm = S.vidAsm[blobId];
+    if (!asm || asm.total !== total) { asm = { total: total, parts: new Array(total), have: 0 }; S.vidAsm[blobId] = asm; }
+    if (asm.parts[idx] !== undefined) return;
+    asm.parts[idx] = data;
+    asm.have++;
+    S.blobProgress[blobId] = asm.have / total;
+    var st = $('vidStatus');
+    if (st) st.innerHTML = '📡 正在实时接收本地视频 ' + Math.round(asm.have / total * 100) + '%…<br>收完会自动接到同一进度播放';
+    if (asm.have === asm.total) {
+      delete S.vidAsm[blobId];
+      var size = 0;
+      asm.parts.forEach(function (p) { size += p.length; });
+      var out = new Uint8Array(size), o = 0;
+      asm.parts.forEach(function (p) { out.set(p, o); o += p.length; });
+      var r = S.state && S.state.filmRoom;
+      var mime = (r && r.videoId === blobId && r.fileSig) || 'video/mp4';
+      try { S.vidUrls[blobId] = URL.createObjectURL(new Blob([out], { type: mime })); } catch (e) { }
+      delete S.blobProgress[blobId];
+      S.keepNode = null; S.keepNodeKey = '';
+      scheduleRender();
+      toast('🎬 本地视频收到啦，马上同步播放');
+    }
+  }
+  function sendVideoChunks(id, bytes) {
+    if (!bytes || !id || S.vidSent[id]) return;
+    S.vidSent[id] = true;
+    (async function () {
+      try {
+        var total = Math.ceil(bytes.length / VCHUNK);
+        if (!total) return;
+        var key = spaceKey();
+        for (var i = 0; i < total; i++) {
+          var guard = 0;
+          while (S.space && (!S.mqtt || !S.mqtt.connected) && guard < 120) { await sleep(500); guard++; }
+          if (!S.space || !S.mqtt || !S.mqtt.connected) break;
+          var part = bytes.subarray(i * VCHUNK, Math.min(bytes.length, (i + 1) * VCHUNK));
+          var enc = await C.aesEnc(key, C.concat(C.u16(total), part), 'blob|' + id + '|' + i);
+          S.mqtt.publish(C.topics.blob(S.space.spaceId, id, i), enc, false);
+          S.blobProgress[id] = (i + 1) / total;
+          if (i % 6 === 0) {
+            var el = $('vidSendStatus');
+            if (el) el.textContent = '📤 正在实时传给 TA：' + Math.round(S.blobProgress[id] * 100) + '%';
+          }
+          await sleep(6);
+        }
+      } catch (e) { console.warn('sendVideoChunks', e); }
+      finally { S.vidSent[id] = false; delete S.blobProgress[id]; }
+    })();
+  }
+  async function handleLocalVideoFile(file) {
+    if (!file || !S.space || !S.state) return;
+    if (file.size > 320 * 1024 * 1024) { toast('本地视频太大啦（建议 300MB 以内）', 3600); return; }
+    try {
+      toast('🎞️ 正在读取本地视频…', 1500);
+      var bytes = new Uint8Array(await file.arrayBuffer());
+      var id = 'vid_' + C.genId();
+      if (S.localVideo) { try { URL.revokeObjectURL(S.localVideo.url); } catch (e) { } }
+      S.localVideo = { id: id, name: file.name || '本地视频', mime: file.type || 'video/mp4', bytes: bytes, url: URL.createObjectURL(file) };
+      var title = String(file.name || '本地视频').replace(/\.[a-z0-9]{2,5}$/i, '') || '本地视频';
+      var old = baseRoom();
+      var next = Object.assign({}, C.defaultRoom(), {
+        active: true, title: title, url: '', kind: 'local', fileSig: S.localVideo.mime, videoId: id,
+        videoSize: bytes.length, videoOwner: S.id.userId, playing: false, posMs: 0, anchorTs: Date.now(), speed: 1,
+        version: (old.version || 0) + 1, actor: S.id.userId, updatedAt: Date.now()
+      });
+      S.state.filmRoom = next;
+      S.appliedVersion = next.version;
+      S.prevRoom = Object.assign({}, next);
+      S.tab = 2; S.movieBanner = ''; S.filmErr = ''; S.durSec = 0; S.recordedFilmKey = '';
+      S.keepNode = null; S.keepNodeKey = '';
+      persistState(); schedulePublish(60);
+      render();
+      sendRoom('movie_invite', title);
+      sendVideoChunks(id, bytes);
+      toast('🎬 本地视频开始播放啦，正在边播边加密传给 TA');
+    } catch (e) { toast('读取视频失败：' + ((e && e.message) || e)); }
+  }
+  function ensureLocalVideo() {
+    var r = S.state && S.state.filmRoom;
+    if (!r || !r.active || r.kind !== 'local' || !r.videoId) return;
+    if (r.videoOwner === S.id.userId) return;
+    if (S.vidUrls[r.videoId] || S.vidAsm[r.videoId]) return;
+    var now = Date.now();
+    if (S.vidRequested[r.videoId] && now - S.vidRequested[r.videoId] < 15000) return;
+    S.vidRequested[r.videoId] = now;
+    sendRoom('vidreq', '', r.videoId);
   }
 
   var blobReqAt = {};
@@ -1324,6 +1423,11 @@
     filmOp(function (b) { return Object.assign({}, b, { active: false, playing: false, posMs: 0, finishedBy: S.id.userId }); }, true);
     S.cinemaFull = false; S.keepNode = null; S.keepNodeKey = ''; S.filmErr = '';
     if (S.hls) { try { S.hls.destroy(); } catch (e) { } S.hls = null; }
+    if (S.localVideo && r.videoId === S.localVideo.id) {
+      try { URL.revokeObjectURL(S.localVideo.url); } catch (e) { }
+      delete S.vidSent[r.videoId];
+      S.localVideo = null;
+    }
     toast('🎬 ' + (who === '我' ? '你' : who) + ' 结束了这次观影');
     render();
   }
@@ -1335,6 +1439,7 @@
     var old = S.prevRoom || (S.appliedVersion < 0 ? Object.assign({}, r) : C.defaultRoom());
     S.appliedVersion = r.version;
     S.prevRoom = Object.assign({}, r);
+    if (r.active && r.kind === 'local') ensureLocalVideo();
     var mine = r.actor === S.id.userId;
     var name = nickOf(r.actor);
     if (!old.active && r.active) {
@@ -1362,7 +1467,7 @@
   }
   function applyFilmState(force) {
     var r = S.state && S.state.filmRoom;
-    if (!r || !r.active || r.kind !== 'url') return;
+    if (!r || !r.active || (r.kind !== 'url' && r.kind !== 'local')) return;
     var v = $('filmVideo');
     if (!v) return;
     var target = Math.max(0, filmPosMs(r, Date.now())) / 1000;
@@ -1384,7 +1489,7 @@
     var keep = S.keepNode;
     if (keep && S.keepNodeKey === key) {
       slot.appendChild(keep);
-      if (r.kind === 'url') applyFilmState(true);
+      if (r.kind === 'url' || r.kind === 'local') applyFilmState(true);
       return;
     }
     if (keep) { try { keep.remove(); } catch (e) { } }
@@ -1409,7 +1514,9 @@
     slot.appendChild(v);
     S.keepNode = v; S.keepNodeKey = key; S.videoKey = key;
     v.addEventListener('error', function () {
-      S.filmErr = '视频加载失败：请确认是可直接播放的直链（mp4 / webm / m3u8）';
+      S.filmErr = r.kind === 'local'
+        ? '这个本地视频浏览器放不了（建议 MP4 / H.264），可以换成直链播放'
+        : '视频加载失败：请确认是可直接播放的直链（mp4 / webm / m3u8）';
       render();
     });
     v.addEventListener('loadedmetadata', function () {
@@ -1423,13 +1530,19 @@
       var cur = S.state.filmRoom;
       if (cur && cur.active && cur.playing) filmOp(function (b) { return Object.assign({}, b, { playing: false, posMs: 0, ended: true }); });
     });
-    if (/\.m3u8(\?|#|$)/i.test(r.url || '')) {
+    var src = '';
+    if (r.kind === 'local') {
+      src = (r.videoOwner === S.id.userId && S.localVideo && S.localVideo.id === r.videoId)
+        ? S.localVideo.url : (S.vidUrls[r.videoId] || '');
+      if (!src) { try { v.remove(); } catch (e) { } S.keepNode = null; S.keepNodeKey = ''; return; }
+    } else src = r.url || '';
+    if (/\.m3u8(\?|#|$)/i.test(src)) {
       var H = globalThis.Hls;
       if (H && H.isSupported && H.isSupported()) {
         try {
           if (S.hls) { try { S.hls.destroy(); } catch (e) { } }
           S.hls = new H();
-          S.hls.loadSource(r.url);
+          S.hls.loadSource(src);
           S.hls.attachMedia(v);
           S.hls.on(H.Events && H.Events.ERROR ? H.Events.ERROR : 'hlsError', function (ev, data) {
             if (data && data.fatal) { S.filmErr = 'm3u8 加载失败（可能是跨域/防盗链或网络问题）'; render(); }
@@ -1440,7 +1553,7 @@
         render();
       }
     } else {
-      v.src = r.url;
+      v.src = src;
       try { v.load(); } catch (e) { }
     }
     applyFilmState(true);
@@ -1536,11 +1649,20 @@
     else if (S.view === 'bound') html = boundHtml();
     else html = welcomeHtml();
     $app.className = (S.view === 'main' && S.cinemaFull && S.state && S.state.filmRoom && S.state.filmRoom.active) ? 'no-pad' : '';
+    var vk = S.view + ':' + S.tab + ':' + (S.chatOpen ? 'c' : '') + (S.cinemaFull ? 'f' : '') + (S.state && S.state.filmRoom && S.state.filmRoom.active ? 'r' : '');
+    var changed = vk !== S.lastViewKey;
+    S.lastViewKey = vk;
     $app.innerHTML = html;
+    if (changed) {
+      $app.classList.remove('anim');
+      void $app.offsetWidth;
+      $app.classList.add('anim');
+    }
     afterRender();
   }
   function afterRender() {
     if (S.view === 'main' && S.tab === 2 && S.state && S.state.filmRoom && S.state.filmRoom.active) {
+      if (S.state.filmRoom.kind === 'local') ensureLocalVideo();
       mountVideo();
       renderDanmaku();
     }
@@ -1760,6 +1882,95 @@
     return h;
   }
 
+  /* ---------- 足迹地图：高德瓦片 + WGS84→GCJ02 纠偏（纯前端拼 3×3 张瓦片） ---------- */
+  function _tLat(x, y) {
+    var r = -100 + 2 * x + 3 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * Math.sqrt(Math.abs(x));
+    r += (20 * Math.sin(6 * x * Math.PI) + 20 * Math.sin(2 * x * Math.PI)) * 2 / 3;
+    r += (20 * Math.sin(y * Math.PI) + 40 * Math.sin(y / 3 * Math.PI)) * 2 / 3;
+    r += (160 * Math.sin(y / 12 * Math.PI) + 320 * Math.sin(y * Math.PI / 30)) * 2 / 3;
+    return r;
+  }
+  function _tLon(x, y) {
+    var r = 300 + x + 2 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * Math.sqrt(Math.abs(x));
+    r += (20 * Math.sin(6 * x * Math.PI) + 20 * Math.sin(2 * x * Math.PI)) * 2 / 3;
+    r += (20 * Math.sin(x * Math.PI) + 40 * Math.sin(x / 3 * Math.PI)) * 2 / 3;
+    r += (150 * Math.sin(x / 12 * Math.PI) + 300 * Math.sin(x / 30 * Math.PI)) * 2 / 3;
+    return r;
+  }
+  function wgsToGcj(lat, lon) {
+    if (lon < 72.004 || lon > 137.8347 || lat < 0.8293 || lat > 55.8271) return { lat: lat, lon: lon };
+    var a = 6378245.0, ee = 0.006693421622965943;
+    var dLat = _tLat(lon - 105.0, lat - 35.0), dLon = _tLon(lon - 105.0, lat - 35.0);
+    var radLat = lat / 180.0 * Math.PI, magic = Math.sin(radLat);
+    magic = 1 - ee * magic * magic;
+    var sqrtMagic = Math.sqrt(magic);
+    dLat = (dLat * 180.0) / ((a * (1 - ee)) / (magic * sqrtMagic) * Math.PI);
+    dLon = (dLon * 180.0) / (a / sqrtMagic * Math.cos(radLat) * Math.PI);
+    return { lat: lat + dLat, lon: lon + dLon };
+  }
+  function mapPoints() {
+    var pts = [];
+    var mine = activeLocation(S.id.userId);
+    var theirs = S.space.partnerId ? activeLocation(S.space.partnerId) : null;
+    if (mine) pts.push({ lat: mine.point.lat, lon: mine.point.lon, who: 'me' });
+    if (theirs) pts.push({ lat: theirs.point.lat, lon: theirs.point.lon, who: 'ta' });
+    return pts;
+  }
+  function defaultMapZoom() {
+    var pts = mapPoints();
+    if (pts.length < 2) return 12;
+    var d = C.haversineKm(pts[0].lat, pts[0].lon, pts[1].lat, pts[1].lon);
+    if (d < 2) return 14;
+    if (d < 15) return 12;
+    if (d < 80) return 10;
+    if (d < 400) return 8;
+    if (d < 2000) return 6;
+    return 4;
+  }
+  function mapHtml() {
+    var pts = mapPoints();
+    if (!pts.length) return '';
+    var z = Math.max(3, Math.min(17, S.mapZoom || defaultMapZoom()));
+    var cLat = 0, cLon = 0;
+    pts.forEach(function (p) { cLat += p.lat; cLon += p.lon; });
+    cLat /= pts.length; cLon /= pts.length;
+    var c = wgsToGcj(cLat, cLon);
+    var n = Math.pow(2, z);
+    var gx = (c.lon + 180) / 360 * n;
+    var latRad = c.lat * Math.PI / 180;
+    var gy = (1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2 * n;
+    var fx = Math.floor(gx), fy = Math.floor(gy);
+    var tiles = '';
+    for (var dx = -1; dx <= 1; dx++) {
+      for (var dy = -1; dy <= 1; dy++) {
+        var tx = fx + dx, ty = fy + dy;
+        if (tx < 0 || tx >= n || ty < 0 || ty >= n) continue;
+        var srv = 1 + ((tx + ty + 400) % 4);
+        var url = 'https://webrd0' + srv + '.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x=' + tx + '&y=' + ty + '&z=' + z;
+        tiles += '<img class="mtile" loading="lazy" src="' + url + '" style="left:' + ((dx + 1) * 256) + 'px;top:' + ((dy + 1) * 256) + 'px" alt="">';
+      }
+    }
+    var cxPx = 256 + (gx - fx) * 256, cyPx = 256 + (gy - fy) * 256;
+    var marks = pts.map(function (p) {
+      var g = wgsToGcj(p.lat, p.lon);
+      var px = ((g.lon + 180) / 360 * n - fx + 1) * 256;
+      var rr = g.lat * Math.PI / 180;
+      var py = ((1 - Math.log(Math.tan(rr) + 1 / Math.cos(rr)) / Math.PI) / 2 * n - fy + 1) * 256;
+      var uid = p.who === 'me' ? S.id.userId : S.space.partnerId;
+      var pr = profileOf(uid) || {};
+      var emo = (pr.avatar && C.AVATAR_EMOJI[pr.avatar]) || (p.who === 'me' ? '🐰' : '🐱');
+      return '<div class="mpin ' + p.who + '" style="left:' + px.toFixed(1) + 'px;top:' + py.toFixed(1) + 'px"><span>' + emo + '</span><i></i></div>';
+    }).join('');
+    return '<div class="map-box">' +
+      '<div class="map-canvas" style="--cx:' + cxPx.toFixed(1) + 'px;--cy:' + cyPx.toFixed(1) + 'px">' + tiles + marks + '</div>' +
+      '<div class="map-ctl">' +
+      '<button class="map-btn" data-act="map-in" aria-label="放大">＋</button>' +
+      '<button class="map-btn" data-act="map-out" aria-label="缩小">－</button>' +
+      '</div>' +
+      '<div class="map-credit">高德地图 · ' + z + ' 级</div>' +
+      '</div>';
+  }
+
   function footprintTabHtml() {
     var st = S.state, pid = S.space.partnerId;
     var pp = partnerOf();
@@ -1798,6 +2009,11 @@
       h += '<div class="muted">TA 还没有共享位置（或已过期）。让对方在「足迹」里点一下「分享我的位置」就能看到啦。</div>';
     }
     h += '</div>';
+    if (mapPoints().length) {
+      h += '<div class="card"><div class="sec">🗺️ 我们的地图 <span class="grow"></span><button class="chip tap" data-act="share-loc">📍 更新位置</button></div>' +
+        mapHtml() +
+        '<div class="small mt6">用右下角 ＋ / － 缩放；瓦片来自高德地图（WGS-84 已做 GCJ-02 纠偏），只有你们两个人能看到这些位置。</div></div>';
+    }
     var places = (st.places || []).slice().sort(function (a, b) { return (b.ts || 0) - (a.ts || 0); });
     h += '<div class="card"><div class="sec">⭐ 我们的地点 <span class="grow"></span><button class="chip tap" data-act="add-place">＋ 收藏</button></div>';
     h += places.length ? places.map(function (p) {
@@ -1831,6 +2047,10 @@
       '<input id="filmUrl" placeholder="https://example.com/movie.mp4">' +
       '<div class="mt10"><button class="btn" data-act="film-start-url">▶️ 开始一起看</button></div>' +
       '<div class="small mt6">点开始后 TA 会收到「电影开始啦」提醒；进度 / 暂停 / 倍速双方同步，谁都能控制。需要是能直接播放的视频直链。</div></div>' +
+      '<div class="card"><div class="sec">💻 本地视频（边播边传）</div>' +
+      '<input type="file" id="localVideo" accept="video/*" class="hidden">' +
+      '<button class="btn ghost" data-act="pick-local-video">🎞️ 选择手机里的视频，一起看</button>' +
+      '<div class="small mt6">选好的视频立刻就能看，同时按 96KB 分片加密实时传给 TA；对方收完会自动接到同一进度，暂停 / 拖动 / 倍速双方同步。建议 300MB 以内（免费节点带宽有限）。</div></div>' +
       '<div class="card"><div class="sec">📺 B 站视频</div>' +
       '<input id="filmBili" placeholder="粘贴 B 站视频链接或 BV 号，例如 BV1JJ4m1J74S">' +
       '<div class="mt10"><button class="btn ghost" data-act="film-start-bili">🅱️ 嵌入 B 站播放</button></div>' +
@@ -1861,6 +2081,7 @@
       '<div class="danmaku" id="danmakuLayer"></div>' +
       (S.filmErr ? '<div class="video-overlay">' + esc(S.filmErr) + '</div>' : '') +
       '<div class="video-overlay hidden" id="bufOverlay" style="background:rgba(26,20,40,.5)">⏳ ' + esc(name) + ' 正在缓冲…</div>' +
+      (r.kind === 'local' && r.videoOwner !== S.id.userId && !S.vidUrls[r.videoId] ? '<div class="video-overlay" id="vidStatus">📡 正在实时接收本地视频 ' + Math.round((S.blobProgress[r.videoId] || 0) * 100) + '%…<br>收完会自动接到同一进度播放</div>' : '') +
       '</div>' +
       '<div class="card tight mt10"><div class="row">' +
       '<button class="round-btn" data-act="film-play" id="filmPlayBtn">' + (r.playing ? '⏸️' : '▶️') + '</button>' +
@@ -1871,6 +2092,7 @@
       '<button class="chip sec tap" data-act="film-speed" id="filmSpeedBtn">' + (r.speed || 1) + 'x</button>' +
       '</div>' +
       (r.kind === 'bili' ? '<div class="small mt10">💡 网页里的 B 站播放器只能你手动点播放；想要「一点开始、对方实时同步」，请用 Android App 🎬</div>' : '') +
+      (r.kind === 'local' ? '<div class="small mt10" id="vidSendStatus">' + (r.videoOwner === S.id.userId ? '📤 正在边播边加密传给 TA…' : (S.vidUrls[r.videoId] ? '✅ 本地视频已接收，进度与 TA 同步中' : '📡 正在实时接收 TA 的本地视频…')) + '</div>' : '') +
       '</div>' +
       '<div class="card"><div class="sec">💬 一起吐槽（弹幕）</div>' +
       '<div class="chat-wrap" id="danChat" style="max-height:180px;overflow-y:auto">' + danChatHtml() + '</div>' +
@@ -2021,7 +2243,8 @@
     h += '<div class="card"><div class="sec">📱 关于网页版</div><div class="small">' +
       'OurSpace 网页版（PWA）· 与 Android App 数据互通<br>' +
       '· 全部内容在本地端到端加密，服务器只中转密文<br>' +
-      '· 网页版暂不支持：本地视频「实时同看」（App 里点开始，对方实时流式接收）· B 站视频同步控制（App 支持）<br>' +
+      '· 网页版支持：直链视频同步播放 · 本地视频边播边传一起看 · 足迹高德地图 · 照片墙 · 位置/天气 · 纪念日<br>' +
+      '· 网页版暂不支持：B 站视频同步控制（可嵌入播放，App 支持同步）<br>' +
       '· 想当 App 用？浏览器菜单里选「添加到主屏幕」<br>' +
       '· 两边都装 App 体验更完整，网页版随时可以打开查看 💗</div></div>';
     return h;
@@ -2185,6 +2408,9 @@
       case 'del-place': delPlace(arg); break;
       case 'refresh': reconnect(); S.focusId = ''; toast(S.conn ? '已重新连接' : '正在重新连接网络…', 1600); break;
       case 'film-start-url': filmStartUrl(); break;
+      case 'pick-local-video': { var lv = $('localVideo'); if (lv) lv.click(); break; }
+      case 'map-in': S.mapZoom = Math.min(17, (S.mapZoom || defaultMapZoom()) + 1); render(); break;
+      case 'map-out': S.mapZoom = Math.max(3, (S.mapZoom || defaultMapZoom()) - 1); render(); break;
       case 'film-start-bili': filmStartBiliFromInput(); break;
       case 'film-leave': filmLeave(); break;
       case 'film-play': togglePlay(); break;
@@ -2227,6 +2453,7 @@
     if (id === 'filmRange') { var sec = +e.target.value; S.seekPreview = null; seekTo(sec * 1000); }
     else if (id === 'photoInput') { var fl = e.target.files; handlePhotoFiles(fl); e.target.value = ''; }
     else if (id === 'avatarInput') { var af = e.target.files && e.target.files[0]; handleAvatarFile(af); e.target.value = ''; }
+    else if (id === 'localVideo') { var lf = e.target.files && e.target.files[0]; handleLocalVideoFile(lf); e.target.value = ''; }
     else if (id === 'joinCodeInput') { S.joinCodeDraft = C.formatCode(e.target.value); e.target.value = S.joinCodeDraft; }
   });
   document.addEventListener('keydown', function (e) {
@@ -2288,10 +2515,21 @@
     if (buf && buf.className.indexOf('video-overlay') === 0) {
       buf.className = (Date.now() - (S.partnerBufferingAt || 0) < 7000) ? 'video-overlay' : 'video-overlay hidden';
     }
-    if (r.playing && r.kind === 'url' && v && isFinite(v.currentTime)) {
+    if (r.playing && (r.kind === 'url' || r.kind === 'local') && v && isFinite(v.currentTime)) {
       var target = Math.max(0, filmPosMs(r, Date.now())) / 1000;
       if (Math.abs(v.currentTime - target) > 2.5) { try { v.currentTime = target; } catch (e) { } }
       if (v.paused) { var pr = v.play(); if (pr && pr.catch) pr.catch(function () { }); }
+    }
+    if (r.kind === 'local') {
+      var ss = $('vidSendStatus');
+      if (ss && r.videoOwner === S.id.userId) {
+        var vp = S.blobProgress[r.videoId];
+        ss.textContent = (vp != null && vp < 1) ? ('📤 正在实时传给 TA：' + Math.round(vp * 100) + '%') : '✅ 已全部传给 TA（对方进入影院即可观看）';
+      }
+      var vs = $('vidStatus');
+      if (vs && r.videoOwner !== S.id.userId && !S.vidUrls[r.videoId]) {
+        vs.innerHTML = '📡 正在实时接收本地视频 ' + Math.round((S.blobProgress[r.videoId] || 0) * 100) + '%…<br>收完会自动接到同一进度播放';
+      }
     }
     if (S.cinemaFull && S.ctrlVisible && Date.now() - (S.lastTouch || 0) > 3500) {
       S.ctrlVisible = false;
