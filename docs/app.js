@@ -1695,7 +1695,7 @@
   function welcomeHtml() {
     return '<div class="welcome-hero">' +
       '<div class="welcome-art">' + mascotScene() + '</div>' +
-      '<div class="brand"><span class="logo-mark">💗</span><span class="big">OurSpace</span></div>' +
+      '<div class="brand"><span class="logo-mark logo-img"><img src="icon-192.png" alt=""></span><span class="big">OurSpace</span></div>' +
       '<div class="sub mt6">两个人专属的小宇宙 · 异地也能一起看片、留照片、看同一片天空</div>' +
       '</div>' +
       '<div class="card"><div class="sec">✨ 我们能做的事</div>' +

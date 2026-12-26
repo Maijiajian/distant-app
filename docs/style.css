@@ -107,6 +107,8 @@ label.fld { display: block; font-size: 12px; font-weight: 800; color: var(--sub)
   position: relative; overflow: hidden;
 }
 .logo-mark::after { content: ""; position: absolute; top: -40%; right: -30%; width: 70%; height: 90%; background: radial-gradient(closest-side, rgba(255, 255, 255, .5), transparent); border-radius: 50%; }
+.logo-mark img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; display: block; }
+.logo-mark.logo-img { background: none; box-shadow: 0 8px 20px rgba(80, 120, 255, .55); }
 .round-btn {
   width: 42px; height: 42px; border-radius: 50%; background: rgba(26, 34, 84, .82);
   border: 1.5px solid rgba(160, 185, 255, .28);
