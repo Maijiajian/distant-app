@@ -143,8 +143,7 @@ fun CreateSpaceScreen(repo: SpaceRepository, onBack: () -> Unit, onCreated: () -
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
-            repo.setAvatarPhoto(uri)
-            avatar = "p:av_${repo.myId}"
+            repo.setAvatarPhoto(uri) { newAvatar -> avatar = newAvatar }
         }
     }
 
@@ -181,8 +180,12 @@ fun CreateSpaceScreen(repo: SpaceRepository, onBack: () -> Unit, onCreated: () -
                             ) { Text("📷", fontSize = 16.sp) }
                         }
                         if (avatar.startsWith("p:")) {
-                            Spacer(Modifier.height(6.dp))
-                            Text("已选择相册照片作为头像", color = c.primaryDeep, fontSize = 12.sp)
+                            Spacer(Modifier.height(8.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                AvatarView(repo, avatar, size = 44.dp, ring = c.primary)
+                                Spacer(Modifier.width(8.dp))
+                                Text("已选择相册照片作为头像，TA 也能看到 ✨", color = c.primaryDeep, fontSize = 12.sp)
+                            }
                         }
                     }
                 }

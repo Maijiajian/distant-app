@@ -407,7 +407,7 @@
       await blobPut(blobId, out);
       blobUrl(blobId, out);
       delete S.blobProgress[blobId];
-      if (blobId.indexOf('av_') !== 0) sendAck(blobId);
+      sendAck(blobId);
       scheduleRender();
     }
   }
@@ -915,12 +915,12 @@
 
   var blobReqAt = {};
   function requestMissingBlobs() {
-    if (!S.space || !S.state || !S.mqtt || !S.mqtt.connected || !S.partnerOnline) return;
+    if (!S.space || !S.state || !S.mqtt || !S.mqtt.connected) return;
     var now = Date.now();
     var ask = function (id) {
       if (!id || S.urlCache[id] || S.assemblies[id] || S.sendingBlob[id]) return;
       if (S.pendingBlobs.indexOf(id) >= 0) return;
-      if (now - (blobReqAt[id] || 0) < 20000) return;
+      if (now - (blobReqAt[id] || 0) < 12000) return;
       blobReqAt[id] = now;
       sendRoom('blobreq', '', id);
     };
@@ -989,12 +989,23 @@
   async function handleAvatarFile(file) {
     if (!file || !S.space) return;
     try {
-      toast('正在设置头像…', 1400);
+      toast('正在设置头像…', 1200);
       var out = await compressImage(file, 512, 0.86);
-      var id = 'av_' + S.id.userId;
+      // 头像 blobId 带版本号：对方本地已有旧头像也会看到新 blobId → 立刻来拉新头像
+      var id = 'av_' + S.id.userId + '_' + C.genId();
       await blobPut(id, out.bytes);
       blobUrl(id, out.bytes);
-      if (S.pendingBlobs.indexOf(id) < 0) { S.pendingBlobs.push(id); savePending(); }
+      // 清掉自己以前的旧头像，避免占空间
+      var prefix = 'av_' + S.id.userId;
+      var oldKeys = Object.keys(S.urlCache).filter(function (k) { return k.indexOf(prefix) === 0 && k !== id; });
+      for (var i = 0; i < oldKeys.length; i++) {
+        try { URL.revokeObjectURL(S.urlCache[oldKeys[i]]); } catch (e) { }
+        delete S.urlCache[oldKeys[i]];
+        blobDel(oldKeys[i]);
+      }
+      S.pendingBlobs = S.pendingBlobs.filter(function (x) { return x.indexOf(prefix) !== 0; });
+      if (S.pendingBlobs.indexOf(id) < 0) S.pendingBlobs.push(id);
+      savePending();
       S.sentAt[id] = Date.now();
       var me = myProfile();
       me.avatar = 'p:' + id;
@@ -1003,6 +1014,7 @@
       mutateState(function (s) {
         return Object.assign({}, s, { profiles: Object.assign({}, s.profiles, { [S.id.userId]: me }) });
       }, true);
+      schedulePublish(60);
       uploadBlob(id);
       publishPresence(true);
     } catch (e) { toast('头像设置失败：' + ((e && e.message) || e)); }

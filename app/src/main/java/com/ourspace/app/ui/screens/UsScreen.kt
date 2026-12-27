@@ -40,9 +40,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import coil.compose.AsyncImage
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
@@ -104,9 +106,6 @@ fun UsScreen(repo: SpaceRepository, onOpenChat: () -> Unit, onOpenInvite: () -> 
     var showCloud by remember { mutableStateOf(false) }
     val uiTick by repo.uiTick.collectAsState()
 
-    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) repo.setAvatarPhoto(uri)
-    }
     val bgPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             repo.scope.launch {
@@ -473,9 +472,7 @@ fun UsScreen(repo: SpaceRepository, onOpenChat: () -> Unit, onOpenInvite: () -> 
     }
 
     if (editMe) {
-        ProfileEditDialog(repo, me, onDismiss = { editMe = false }, onAvatarPhoto = {
-            avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-        })
+        ProfileEditDialog(repo, me, onDismiss = { editMe = false })
     }
     if (editSpaceName) {
         CuteDialog(
@@ -636,7 +633,7 @@ private fun DialogPickerShell(onDismiss: () -> Unit, content: @Composable () -> 
 }
 
 @Composable
-private fun ProfileEditDialog(repo: SpaceRepository, me: com.ourspace.app.data.Profile, onDismiss: () -> Unit, onAvatarPhoto: () -> Unit) {
+private fun ProfileEditDialog(repo: SpaceRepository, me: com.ourspace.app.data.Profile, onDismiss: () -> Unit) {
     val c = LocalCute.current
     var nickname by remember { mutableStateOf(me.nickname) }
     var signature by remember { mutableStateOf(me.signature) }
@@ -648,20 +645,58 @@ private fun ProfileEditDialog(repo: SpaceRepository, me: com.ourspace.app.data.P
     var pickBirthday by remember { mutableStateOf(false) }
     var pickColor by remember { mutableStateOf(me.favColor) }
     val colors = listOf("#FF9EBB", "#FFC46B", "#7ED6A5", "#6EC5F0", "#A78BFA", "#F27FA5")
+    var pendingPhoto by remember { mutableStateOf<android.net.Uri?>(null) }
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) pendingPhoto = uri
+    }
 
     CuteDialog(
         title = "编辑我的资料", emoji = "🌷", confirmText = "保存", dismissText = "取消",
         onConfirm = {
             if (nickname.isBlank()) return@CuteDialog
-            repo.updateMyProfile {
-                it.copy(nickname = nickname.trim(), signature = signature.trim(), birthday = birthday, city = city.trim(),
-                    avatar = avatar, status = status, statusText = statusText.trim(), favColor = pickColor)
+            val save = { av: String ->
+                repo.updateMyProfile {
+                    it.copy(nickname = nickname.trim(), signature = signature.trim(), birthday = birthday, city = city.trim(),
+                        avatar = av, status = status, statusText = statusText.trim(), favColor = pickColor)
+                }
+            }
+            val uri = pendingPhoto
+            if (uri != null) {
+                // 选了一张相册照片：先压缩保存 + 立刻发给 TA，再保存其它资料
+                repo.setAvatarPhoto(uri) { newAvatar -> save(newAvatar) }
+            } else {
+                save(avatar)
             }
             onDismiss()
         },
         onDismiss = onDismiss
     ) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (pendingPhoto != null) {
+                    Box(Modifier.size(48.dp).clip(CircleShape).border(2.5.dp, c.primary, CircleShape)) {
+                        AsyncImage(
+                            model = pendingPhoto, contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(48.dp).clip(CircleShape)
+                        )
+                    }
+                } else {
+                    AvatarView(repo, avatar, size = 48.dp, ring = c.primary)
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("我的头像", color = c.text, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (pendingPhoto != null) "已选好相册照片，保存后会立刻同步给 TA ✨" else "可以选下面小动物，也可以用自己相册里的照片",
+                        color = if (pendingPhoto != null) c.primaryDeep else c.sub, fontSize = 11.sp
+                    )
+                }
+                CuteButton("📷 相册照片", {
+                    photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }, gradient = false, small = true)
+            }
+            Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Stickers.keys.forEach { key ->
                     Box(Modifier.size(if (avatar == key) 38.dp else 32.dp).clip(CircleShape)
@@ -669,9 +704,6 @@ private fun ProfileEditDialog(repo: SpaceRepository, me: com.ourspace.app.data.P
                         .clickable { avatar = key }) {
                         AvatarView(repo, key, size = if (avatar == key) 38.dp else 32.dp, ring = if (avatar == key) c.primary else Color.Transparent)
                     }
-                }
-                Box(Modifier.size(34.dp).clip(CircleShape).background(c.primary.copy(alpha = 0.15f)).clickable(onClick = onAvatarPhoto), contentAlignment = Alignment.Center) {
-                    Text("📷", fontSize = 14.sp)
                 }
             }
             Spacer(Modifier.height(8.dp))

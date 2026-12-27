@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -413,6 +414,10 @@ class SpaceRepository(app: Application) {
             // 回写合并结果，让双方最终一致
             sync.publishStateNow()
         }
+        // 对方换了头像（p:av_<uid>_<rev>）：本地还没有就立刻去要，保证头像第一时间同步
+        val pidNow = store.partnerId
+        val pAv = if (pidNow != null) merged.profiles[pidNow]?.avatar else null
+        if (pAv != null && pAv.startsWith("p:")) requestBlobIfMissing(pAv.removePrefix("p:"))
     }
 
     fun markMessagesSeen() {
@@ -445,6 +450,11 @@ class SpaceRepository(app: Application) {
             clockOffset.value = if (clockOffset.value == 0L) sample else (clockOffset.value * 0.8 + sample * 0.2).toLong()
         }
         recomputePartnerOnline()
+        // 对方一上线就把还没送达的照片 / 头像马上发出去（不用等 12 秒的补发循环）
+        if (partnerOnline.value) {
+            val pending = store.pendingBlobs.filter { !it.startsWith("vid_") }
+            if (pending.isNotEmpty()) scope.launch { pending.forEach { sync.sendBlobNow(it) } }
+        }
     }
 
     // ================= photos & blobs =================
@@ -696,14 +706,29 @@ class SpaceRepository(app: Application) {
         updateState { s -> s.copy(meta = s.meta.copy(coverPhotoId = id, updatedAt = System.currentTimeMillis())) }
     }
 
-    fun setAvatarPhoto(uri: Uri) {
+    /**
+     * 用相册照片当头像。
+     * 头像 blobId 带版本号（av_<uid>_<rev>），这样对方看到新的 blobId 就知道要重新拉取，
+     * 不会因为本地已有旧的 av_<uid>.jpg 而一直显示旧头像。
+     */
+    fun setAvatarPhoto(uri: Uri, onReady: (String) -> Unit = {}) {
         scope.launch {
             try {
-                val blobId = "av_$myId"
+                val rev = Crypto.hex(Crypto.randomBytes(3))
+                val blobId = "av_${myId}_$rev"
                 val file = blobFile(blobId)
                 PhotoUtils.compressToJpeg(app, uri, file, maxDim = 512, quality = 86) ?: return@launch
-                updateMyProfile { it.copy(avatar = "p:$blobId") }
+                // 清掉自己以前的旧头像文件，避免占空间
+                runCatching {
+                    blobsDir.listFiles()?.forEach { f ->
+                        if (f.name.startsWith("av_${myId}") && f.name != "$blobId.jpg") f.delete()
+                    }
+                }
+                val avatarStr = "p:$blobId"
+                updateMyProfile { it.copy(avatar = avatarStr) }
+                blobEvents.tryEmit(blobId)
                 enqueueBlobSend(blobId)
+                withContext(Dispatchers.Main) { onReady(avatarStr) }
             } catch (e: Exception) {
                 Log.w(tag, "setAvatarPhoto", e)
             }
