@@ -16,8 +16,8 @@ android {
         applicationId = "com.ourspace.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 15
-        versionName = "1.3.11"
+        versionCode = 16
+        versionName = "1.3.12"
         vectorDrawables { useSupportLibrary = true }
     }
 

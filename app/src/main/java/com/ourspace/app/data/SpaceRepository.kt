@@ -209,9 +209,16 @@ class SpaceRepository(app: Application) {
             when (val r = com.ourspace.app.sync.GitHubCloud.checkLatestRelease(repoStr, store.ghToken)) {
                 is com.ourspace.app.sync.GitHubCloud.Result.Ok -> {
                     val info = r.value
-                    if (info != null && info.version != store.updateSkippedVersion) updateAvailable.value = info
+                    // 手动检查（force）时无视「稍后提醒」，有新版本就一定弹窗
+                    if (info != null && (force || info.version != store.updateSkippedVersion)) {
+                        updateAvailable.value = info
+                    } else if (force) {
+                        toasts.tryEmit("✅ 已经是最新版本 v${com.ourspace.app.BuildConfig.VERSION_NAME}")
+                    }
                 }
-                else -> {}
+                is com.ourspace.app.sync.GitHubCloud.Result.Fail -> {
+                    if (force) toasts.tryEmit("检查更新失败：${r.reason}")
+                }
             }
         }
     }

@@ -435,7 +435,14 @@ fun UsScreen(repo: SpaceRepository, onOpenChat: () -> Unit, onOpenInvite: () -> 
                         Text("上次备份：${Dates.dateTimeShort(last)}", color = c.sub, fontSize = 11.sp)
                     }
                     Spacer(Modifier.height(8.dp))
-                    CuteButton(if (repo.store.ghRepo.isBlank()) "配置 GitHub 云备份 / 更新" else "打开云备份与更新", { showCloud = true }, icon = "☁️", gradient = false, small = true)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CuteButton(if (repo.store.ghRepo.isBlank()) "配置云备份 / 更新" else "打开云备份与更新", { showCloud = true }, icon = "☁️", gradient = false, small = true, modifier = Modifier.weight(1f))
+                        CuteButton("🆕 检查新版本", {
+                            repo.toasts.tryEmit("正在检查更新…")
+                            repo.autoCheckUpdate(force = true)
+                        }, icon = "🆕", small = true, modifier = Modifier.weight(1f))
+                    }
+                    Text("当前版本 v${BuildConfig.VERSION_NAME}", color = c.sub, fontSize = 10.sp, modifier = Modifier.padding(top = 6.dp))
                 }
             }
 

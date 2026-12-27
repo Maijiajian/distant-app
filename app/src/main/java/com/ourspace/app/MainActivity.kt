@@ -254,7 +254,7 @@ fun OurSpaceApp(repo: SpaceRepository, initialCode: String, onConsumed: () -> Un
 
 /** 自动更新提醒：启动/回到前台时检查 GitHub Release，有新版本就弹窗，一键下载并覆盖安装（数据保留） */
 @Composable
-private fun UpdateDialog(repo: SpaceRepository, info: GitHubCloud.UpdateInfo) {
+fun UpdateDialog(repo: SpaceRepository, info: GitHubCloud.UpdateInfo) {
     val ctx = LocalContext.current
     val c = LocalCute.current
     var downloading by remember { mutableStateOf(false) }

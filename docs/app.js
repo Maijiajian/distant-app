@@ -1,4 +1,4 @@
-/*!
+﻿/*!
  * OurSpace Web App (PWA) — 与 Android App 数据互通
  * 所有内容在本地用 AES-256-GCM 端到端加密，公共 MQTT 节点只做中转。
  */
@@ -6,7 +6,7 @@
   'use strict';
   var C = globalThis.OSCore;
   // 网页版版本号：和 Android 包版本同步递增，用来确认自己打开的是不是最新版
-  var APP_VER = '1.3.11';
+  var APP_VER = '1.3.12';
   var $app = document.getElementById('app');
   var $toasts = document.getElementById('toasts');
   var $hearts = document.getElementById('hearts');
@@ -1902,7 +1902,7 @@
     var code = S.space.inviteCode || '';
     var reqs = S.inviteRequests || [];
     var h = '<div class="topbar"><div class="logo-mark">💌</div><div class="grow"><div class="title">等 TA 进来</div><div class="sub">' + esc(connText()) + '</div></div>' +
-      '<button class="round-btn" data-act="refresh">🔄</button></div>';
+      '<button class="round-btn" data-act="hard-refresh" title="刷新页面">🔄</button></div>';
     h += '<div class="ticket"><div class="small" style="opacity:.92">把这串邀请码 / 链接发给 TA</div>' +
       '<div class="invite-code">' + esc(code) + '</div>' +
       '<div class="small mt6" id="invCountdown"></div>' +
@@ -1971,7 +1971,7 @@
       '<div class="logo-mark">' + TAB_META[S.tab][0] + '</div>' +
       '<div class="grow"><div class="title">' + esc(title) + '</div><div class="sub">' + esc(connText()) + '</div></div>' +
       '<button class="round-btn" data-act="open-chat">💬</button>' +
-      '<button class="round-btn" data-act="refresh">🔄</button>' +
+      '<button class="round-btn" data-act="hard-refresh" title="刷新页面">🔄</button>' +
       '</div>';
   }
   function mainHtml() {

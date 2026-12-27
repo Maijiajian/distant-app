@@ -123,6 +123,24 @@ fun MainScaffold(repo: SpaceRepository, onOpenChat: () -> Unit, onOpenInvite: ()
             }
         }
 
+        // 全局刷新按钮：任何页面都能点一下重新同步（不等自动刷新）
+        if (!cinemaFull && !(tab == 2 && state.filmRoom.active)) {
+            Row(
+                Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 46.dp, end = 12.dp)
+                    .shadow(8.dp, RoundedCornerShape(50))
+                    .clip(RoundedCornerShape(50))
+                    .background(c.card.copy(alpha = 0.95f))
+                    .border(1.2.dp, c.primary.copy(alpha = 0.55f), RoundedCornerShape(50))
+                    .clickable { repo.refreshSync() }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("🔄", fontSize = 13.sp)
+                Spacer(Modifier.width(4.dp))
+                Text("刷新", color = c.text, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
         // 有正在进行的观影房间：常驻“点击进入”条幅
         val room = state.filmRoom
         if (room.active && tab != 2 && !cinemaFull) {

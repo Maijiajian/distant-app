@@ -1,5 +1,9 @@
 ﻿package com.ourspace.app.ui.screens
 
+import android.graphics.DashPathEffect
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.text.input.ImeAction
 import android.graphics.Rect
 import android.media.MediaMetadataRetriever
 import android.graphics.Path
@@ -415,12 +419,16 @@ fun grabVideoFrame(ctx: Context, uri: Uri?, posMs: Long): Bitmap? {
     return try {
         when (uri.scheme) {
             "content", "file", "android.resource" -> r.setDataSource(ctx, uri)
-            else -> r.setDataSource(uri.toString(), emptyMap())
+            else -> r.setDataSource(uri.toString(), mapOf("User-Agent" to "Mozilla/5.0 (Linux; Android 13) OurSpace"))
         }
-        val us = posMs.coerceAtLeast(1500L) * 1000
-        r.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-            ?: r.getFrameAtTime(3_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-            ?: r.frameAtTime
+        // 多试几个时间点：当前进度 → 4 秒 → 1 秒 → 开头
+        val tries = longArrayOf(posMs.coerceAtLeast(1500L) * 1000, 4_000_000L, 1_000_000L, 0L)
+        var bmp: Bitmap? = null
+        for (t in tries) {
+            bmp = r.getFrameAtTime(t, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            if (bmp != null) break
+        }
+        bmp ?: r.frameAtTime
     } catch (e: Exception) {
         null
     } finally {
@@ -428,78 +436,259 @@ fun grabVideoFrame(ctx: Context, uri: Uri?, posMs: Long): Bitmap? {
     }
 }
 
+/** 观影纪念卡：深空票根风，上面是这部电影的剧照（抓到的画面），下面是片名 / 日期 / 两个人的评分 / 留言 */
+/** 观影纪念卡：按参考图做的「奶油白 × 雾蓝」星空票根风（中间是这部电影的剧照） */
 fun renderFilmCard(repo: SpaceRepository, r: FilmRecord): Bitmap {
-    val w = 900
-    val h = 1200
+    val w = 1024
+    val h = 1536
     val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bmp)
     val p = Paint(Paint.ANTI_ALIAS_FLAG)
-    p.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), intArrayOf(0xFFFFDDEB.toInt(), 0xFFE3D8FF.toInt(), 0xFFCDE9FF.toInt()), null, Shader.TileMode.CLAMP)
+    val serif = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+    val serifBold = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+    val serifItalic = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+
+    fun sparkle(cx: Float, cy: Float, rad: Float, color: Int) {
+        val ga = ((color ushr 24) * 0.32f).toInt().coerceIn(0, 255)
+        val glow = Paint(Paint.ANTI_ALIAS_FLAG)
+        glow.color = (ga shl 24) or (color and 0x00FFFFFF)
+        canvas.drawCircle(cx, cy, rad * 1.5f, glow)
+        val sp = Paint(Paint.ANTI_ALIAS_FLAG)
+        sp.color = color
+        val inner = rad * 0.17f
+        val path = Path()
+        path.moveTo(cx, cy - rad)
+        path.quadTo(cx + inner, cy - inner, cx + rad, cy)
+        path.quadTo(cx + inner, cy + inner, cx, cy + rad)
+        path.quadTo(cx - inner, cy + inner, cx - rad, cy)
+        path.quadTo(cx - inner, cy - inner, cx, cy - rad)
+        path.close()
+        canvas.drawPath(path, sp)
+    }
+
+    fun arc(cx: Float, cy: Float, rx: Float, ry: Float, start: Float, sweep: Float, color: Int, width: Float) {
+        val ap = Paint(Paint.ANTI_ALIAS_FLAG)
+        ap.style = Paint.Style.STROKE
+        ap.strokeWidth = width
+        ap.color = color
+        canvas.drawArc(RectF(cx - rx, cy - ry, cx + rx, cy + ry), start, sweep, false, ap)
+    }
+
+    fun text(txt: String, x: Float, y: Float, size: Float, color: Int, tf: Typeface, align: Paint.Align, spacing: Float = 0f) {
+        val tp = Paint(Paint.ANTI_ALIAS_FLAG)
+        tp.color = color
+        tp.textSize = size
+        tp.typeface = tf
+        tp.textAlign = align
+        tp.letterSpacing = spacing
+        tp.setShadowLayer(size * 0.14f, 0f, 2f, 0x2E000000)
+        canvas.drawText(txt, x, y, tp)
+    }
+
+    // ---------- 背景：奶油白 → 雾蓝 → 深蓝 → 浅云层 ----------
+    p.shader = LinearGradient(
+        0f, 0f, w.toFloat(), h.toFloat(),
+        intArrayOf(0xFFF4EFE6.toInt(), 0xFFC4D0E8.toInt(), 0xFF7285BC.toInt(), 0xFF5B6DAA.toInt(), 0xFFCFD8EC.toInt()),
+        floatArrayOf(0f, 0.24f, 0.52f, 0.78f, 1f), Shader.TileMode.CLAMP
+    )
     canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
     p.shader = null
-    p.color = 0xFFFFFFFF.toInt()
-    canvas.drawRoundRect(RectF(60f, 120f, w - 60f, h - 120f), 64f, 64f, p)
-    // 视频画面（有截图就铺满这块圆角区域，没有就退回 🎬 占位）
-    val frameRect = RectF(120f, 190f, w - 120f, 560f)
-    p.color = 0xFFFF8FB1.toInt()
-    canvas.drawRoundRect(frameRect, 40f, 40f, p)
+    // 柔光圆斑
+    p.color = 0x55FFFFFF
+    canvas.drawCircle(80f, 50f, 230f, p)
+    p.color = 0x44FFFFFF
+    canvas.drawCircle(930f, 130f, 280f, p)
+    p.color = 0x30FFFFFF
+    canvas.drawCircle(880f, 1400f, 230f, p)
+    p.color = 0x26FFFFFF
+    canvas.drawCircle(130f, 1270f, 190f, p)
+    // 轨道弧线
+    arc(900f, 110f, 340f, 260f, 100f, 190f, 0x55FFFFFF, 3f)
+    arc(150f, 1360f, 350f, 300f, 250f, 160f, 0x44FFFFFF, 3f)
+    arc(70f, 640f, 150f, 150f, 70f, 250f, 0x40FFFFFF, 3f)
+
+    // ---------- 主卡（玻璃感深蓝卡面 + 白色细描边）+ 左侧票根缺口 ----------
+    val cardRect = RectF(56f, 96f, 968f, 1456f)
+    p.style = Paint.Style.FILL
+    p.shader = LinearGradient(
+        0f, 96f, 0f, 1456f,
+        intArrayOf(0xF24E61A0.toInt(), 0xE6445794.toInt(), 0xD95A6CA6.toInt()),
+        floatArrayOf(0f, 0.62f, 1f), Shader.TileMode.CLAMP
+    )
+    canvas.drawRoundRect(cardRect, 64f, 64f, p)
+    p.shader = null
+    p.style = Paint.Style.STROKE
+    p.strokeWidth = 3.5f
+    p.color = 0x88FFFFFF.toInt()
+    canvas.drawRoundRect(cardRect, 64f, 64f, p)
+    canvas.drawArc(RectF(16f, 1150f, 96f, 1230f), -90f, 180f, false, p)
+    p.style = Paint.Style.FILL
+
+    // ---------- 顶部：SHARED MOMENT + 手写文案 ----------
+    sparkle(146f, 180f, 30f, 0xF2FFFFFF.toInt())
+    text("SHARED", 214f, 170f, 40f, 0xF2FFFFFF.toInt(), serif, Paint.Align.LEFT, 0.22f)
+    text("MOMENT", 214f, 222f, 40f, 0xF2FFFFFF.toInt(), serif, Paint.Align.LEFT, 0.22f)
+    p.style = Paint.Style.STROKE
+    p.strokeWidth = 2.5f
+    p.color = 0x88FFFFFF.toInt()
+    canvas.drawLine(486f, 196f, 660f, 196f, p)
+    p.style = Paint.Style.FILL
+    sparkle(692f, 196f, 13f, 0xCCFFFFFF.toInt())
+    text("Any video,", 766f, 176f, 40f, 0xF2FFFFFF.toInt(), serifItalic, Paint.Align.LEFT)
+    text("with you.", 792f, 232f, 40f, 0xF2FFFFFF.toInt(), serifItalic, Paint.Align.LEFT)
+    sparkle(912f, 276f, 17f, 0xE6FFFFFF.toInt())
+
+    // ---------- 剧照（播放框） ----------
+    val still = RectF(96f, 372f, 928f, 892f)
+    p.color = 0x40102048
+    canvas.drawRoundRect(still, 56f, 56f, p)
     val frame = repo.filmFrame(r.id)
+    val sc0 = canvas.save()
+    canvas.clipPath(Path().apply { addRoundRect(still, 56f, 56f, Path.Direction.CW) })
     if (frame != null) {
-        val save = canvas.save()
-        val clip = Path().apply { addRoundRect(frameRect, 40f, 40f, Path.Direction.CW) }
-        canvas.clipPath(clip)
         val iw = frame.width.toFloat().coerceAtLeast(1f)
         val ih = frame.height.toFloat().coerceAtLeast(1f)
-        val sc = maxOf(frameRect.width() / iw, frameRect.height() / ih)
+        val sc = maxOf(still.width() / iw, still.height() / ih)
         val dw = iw * sc
         val dh = ih * sc
-        val left = frameRect.centerX() - dw / 2f
-        val top = frameRect.centerY() - dh / 2f
+        val left = still.centerX() - dw / 2f
+        val top = still.centerY() - dh / 2f
         canvas.drawBitmap(frame, Rect(0, 0, frame.width, frame.height), RectF(left, top, left + dw, top + dh), Paint(Paint.FILTER_BITMAP_FLAG))
-        canvas.restoreToCount(save)
-        // 白色小边框，像贴在纪念卡上的剧照
-        p.style = Paint.Style.STROKE
-        p.strokeWidth = 8f
-        p.color = 0xFFFFFFFF.toInt()
-        canvas.drawRoundRect(frameRect, 40f, 40f, p)
-        p.style = Paint.Style.FILL
     } else {
-        p.color = 0xFFFFFFFF.toInt()
-        p.textSize = 110f
-        p.textAlign = Paint.Align.CENTER
-        canvas.drawText("🎬", w / 2f, 410f, p)
+        val tp = Paint(Paint.ANTI_ALIAS_FLAG)
+        tp.color = 0x99FFFFFF.toInt()
+        tp.textSize = 110f
+        tp.textAlign = Paint.Align.CENTER
+        canvas.drawText("🎬", still.centerX(), still.centerY() + 24f, tp)
     }
-    p.color = 0xFF4E3B5C.toInt()
-    p.typeface = Typeface.DEFAULT_BOLD
-    p.textSize = 64f
-    p.textAlign = Paint.Align.CENTER
-    val title = if (r.title.length > 14) r.title.take(14) + "…" else r.title
-    canvas.drawText(title, w / 2f, 650f, p)
-    p.typeface = Typeface.DEFAULT
-    p.textSize = 40f
-    p.color = 0xFF9A88A8.toInt()
-    canvas.drawText("看完于 ${r.date}", w / 2f, 730f, p)
+    canvas.restoreToCount(sc0)
+    p.color = 0x1AFFFFFF
+    canvas.drawRoundRect(still, 56f, 56f, p)
+    p.style = Paint.Style.STROKE
+    p.strokeWidth = 4f
+    p.color = 0xCCFFFFFF.toInt()
+    canvas.drawRoundRect(still, 56f, 56f, p)
+    // 取景角标（左上 / 左下）
+    p.strokeWidth = 4.5f
+    canvas.drawLine(128f, 404f, 182f, 404f, p)
+    canvas.drawLine(128f, 404f, 128f, 458f, p)
+    canvas.drawLine(128f, 860f, 182f, 860f, p)
+    canvas.drawLine(128f, 860f, 128f, 806f, p)
+    // 中间半透明播放键
+    p.color = 0x3DFFFFFF
+    p.style = Paint.Style.FILL
+    canvas.drawCircle(still.centerX(), still.centerY(), 58f, p)
+    p.style = Paint.Style.STROKE
+    p.strokeWidth = 3f
+    p.color = 0xCCFFFFFF.toInt()
+    canvas.drawCircle(still.centerX(), still.centerY(), 58f, p)
+    p.style = Paint.Style.FILL
+    val tri = Path().apply {
+        moveTo(still.centerX() - 14f, still.centerY() - 22f)
+        lineTo(still.centerX() + 26f, still.centerY())
+        lineTo(still.centerX() - 14f, still.centerY() + 22f)
+        close()
+    }
+    p.color = 0xE6FFFFFF.toInt()
+    canvas.drawPath(tri, p)
+    sparkle(904f, 348f, 42f, 0xF2FFFFFF.toInt())
+
+    // ---------- 波形 + 片名 ----------
+    val bars = floatArrayOf(16f, 30f, 46f, 24f, 56f, 34f, 18f, 42f, 26f, 14f)
+    p.color = 0xF2FFFFFF.toInt()
+    bars.forEachIndexed { i, bh ->
+        val bx = 122f + i * 15f
+        canvas.drawRoundRect(RectF(bx, 1000f - bh / 2f, bx + 7f, 1000f + bh / 2f), 4f, 4f, p)
+    }
+    p.style = Paint.Style.STROKE
+    p.strokeWidth = 3f
+    p.color = 0x99FFFFFF.toInt()
+    canvas.drawLine(304f, 960f, 304f, 1040f, p)
+    val title = if (r.title.length > 9) r.title.take(9) + "…" else r.title.ifBlank { "我们的电影" }
+    text(title, 344f, 1012f, 46f, 0xF6FFFFFF.toInt(), serifBold, Paint.Align.LEFT)
+    canvas.drawLine(344f, 1040f, 846f, 1040f, p)
+    p.style = Paint.Style.FILL
+    sparkle(878f, 1040f, 16f, 0xE6FFFFFF.toInt())
+
+    // 留言
     val myId = repo.myId
     val pId = repo.partnerIdFlow.value
     val myName = repo.state.value.profiles[myId]?.nickname ?: "我"
     val pName = pId?.let { repo.state.value.profiles[it]?.nickname } ?: "TA"
     val myS = r.scores[myId] ?: 0
     val pS = r.scores[pId] ?: 0
-    p.textSize = 44f
-    p.color = 0xFF4E3B5C.toInt()
-    p.textAlign = Paint.Align.LEFT
-    canvas.drawText("$myName：${"⭐".repeat(myS)}", 140f, 850f, p)
-    canvas.drawText("$pName：${"⭐".repeat(pS)}", 140f, 930f, p)
-    val notes = listOfNotNull(r.notes[myId]?.takeIf { it.isNotEmpty() }, r.notes[pId]?.takeIf { it.isNotEmpty() }).joinToString(" / ")
+    val notes = listOfNotNull(r.notes[myId]?.takeIf { it.isNotEmpty() }, r.notes[pId]?.takeIf { it.isNotEmpty() }).joinToString("  ·  ")
     if (notes.isNotEmpty()) {
-        p.textSize = 34f
-        p.color = 0xFF9A88A8.toInt()
-        canvas.drawText(notes.take(26), 140f, 1020f, p)
+        text("“${notes.take(16)}”", 344f, 1102f, 32f, 0xDDFFFFFF.toInt(), serifItalic, Paint.Align.LEFT)
     }
-    p.textAlign = Paint.Align.CENTER
-    p.textSize = 38f
-    p.color = 0xFFFF6E9C.toInt()
-    canvas.drawText("💞 OurSpace · 一起看过的电影", w / 2f, 1100f, p)
+
+    // ---------- WATCHED WITH / BY 两个胶囊 ----------
+    p.style = Paint.Style.STROKE
+    p.strokeWidth = 3.5f
+    p.color = 0xCCFFFFFF.toInt()
+    canvas.drawCircle(146f, 1180f, 12f, p)
+    canvas.drawArc(RectF(122f, 1198f, 170f, 1240f), 200f, 140f, false, p)
+    text("WATCHED WITH", 188f, 1190f, 26f, 0xCCFFFFFF.toInt(), serif, Paint.Align.LEFT, 0.14f)
+    val lPill = RectF(110f, 1224f, 566f, 1302f)
+    p.style = Paint.Style.FILL
+    p.color = 0x2EFFFFFF
+    canvas.drawRoundRect(lPill, 39f, 39f, p)
+    p.style = Paint.Style.STROKE
+    p.strokeWidth = 3f
+    p.color = 0x88FFFFFF.toInt()
+    canvas.drawRoundRect(lPill, 39f, 39f, p)
+    val names = listOf(myName, pName).filter { it.isNotBlank() }.joinToString(" & ").ifBlank { "我们" }
+    text(names.take(12), lPill.centerX(), lPill.centerY() + 11f, 32f, 0xF2FFFFFF.toInt(), serif, Paint.Align.CENTER)
+    canvas.drawLine(606f, 1224f, 606f, 1302f, p)
+    // 心形 + BY
+    val hp = Path().apply {
+        moveTo(676f, 1194f)
+        cubicTo(662f, 1178f, 640f, 1182f, 640f, 1200f)
+        cubicTo(640f, 1214f, 660f, 1222f, 676f, 1236f)
+        cubicTo(692f, 1222f, 712f, 1214f, 712f, 1200f)
+        cubicTo(712f, 1182f, 690f, 1178f, 676f, 1194f)
+        close()
+    }
+    canvas.drawPath(hp, p)
+    text("BY", 730f, 1190f, 26f, 0xCCFFFFFF.toInt(), serif, Paint.Align.LEFT, 0.24f)
+    val rPill = RectF(640f, 1224f, 914f, 1302f)
+    p.style = Paint.Style.FILL
+    p.color = 0x2EFFFFFF
+    canvas.drawRoundRect(rPill, 39f, 39f, p)
+    p.style = Paint.Style.STROKE
+    p.color = 0x88FFFFFF.toInt()
+    canvas.drawRoundRect(rPill, 39f, 39f, p)
+    val scoreTxt = if (myS <= 0 && pS <= 0) "还没打分" else "⭐${if (myS > 0) myS else "-"}  ⭐${if (pS > 0) pS else "-"}"
+    text(scoreTxt, rPill.centerX(), rPill.centerY() + 11f, 30f, 0xF2FFFFFF.toInt(), serif, Paint.Align.CENTER)
+
+    // ---------- 分隔线 + DATE ----------
+    p.style = Paint.Style.STROKE
+    p.strokeWidth = 2.5f
+    p.color = 0x66FFFFFF.toInt()
+    canvas.drawLine(110f, 1342f, 914f, 1342f, p)
+    p.strokeWidth = 3.5f
+    p.color = 0xCCFFFFFF.toInt()
+    canvas.drawRoundRect(RectF(122f, 1378f, 174f, 1430f), 10f, 10f, p)
+    canvas.drawLine(122f, 1392f, 174f, 1392f, p)
+    canvas.drawLine(136f, 1370f, 136f, 1384f, p)
+    canvas.drawLine(160f, 1370f, 160f, 1384f, p)
+    p.style = Paint.Style.FILL
+    text("DATE", 198f, 1394f, 26f, 0xCCFFFFFF.toInt(), serif, Paint.Align.LEFT, 0.2f)
+    text(r.date.replace("-", " - "), 198f, 1440f, 40f, 0xF6FFFFFF.toInt(), serif, Paint.Align.LEFT, 0.06f)
+    text("Good Times,", 676f, 1392f, 42f, 0xF2FFFFFF.toInt(), serifItalic, Paint.Align.LEFT)
+    text("Always.", 726f, 1446f, 42f, 0xF2FFFFFF.toInt(), serifItalic, Paint.Align.LEFT)
+
+    // ---------- 角落装饰 + 页脚 ----------
+    sparkle(150f, 1352f, 14f, 0xE6FFFFFF.toInt())
+    sparkle(100f, 1500f, 22f, 0xD9FFFFFF.toInt())
+    sparkle(922f, 520f, 15f, 0xD9FFFFFF.toInt())
+    val fp = Paint(Paint.ANTI_ALIAS_FLAG)
+    fp.color = 0xB32A3A66.toInt()
+    fp.textSize = 26f
+    fp.textAlign = Paint.Align.CENTER
+    fp.typeface = serif
+    fp.letterSpacing = 0.12f
+    canvas.drawText("OurSpace · 一起看过的电影", w / 2f, 1512f, fp)
     return bmp
 }
 
@@ -541,6 +730,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
     var rateNote by remember { mutableStateOf("") }
     var showDanmaku by remember { mutableStateOf(true) }
     var chatText by remember { mutableStateOf("") }
+    var dmText by remember { mutableStateOf("") }
     var pokeTrigger by remember { mutableStateOf(0) }
     var showPoke by remember { mutableStateOf(false) }
 
@@ -1114,6 +1304,35 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                                     .padding(horizontal = 12.dp, vertical = 6.dp)
                             )
                         }
+                        // 全屏也能直接写弹幕（在控制条里，点一下画面呼出）
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 8.dp)
+                                .clip(RoundedCornerShape(50)).background(Color(0x44FFFFFF))
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(Modifier.weight(1f)) {
+                                if (dmText.isEmpty()) Text("写句话，飘成弹幕上屏…", color = Color(0x99FFFFFF), fontSize = 13.sp)
+                                BasicTextField(
+                                    value = dmText, onValueChange = { dmText = it.take(40) },
+                                    textStyle = TextStyle(color = Color.White, fontSize = 14.sp), singleLine = true,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                    keyboardActions = KeyboardActions(onSend = {
+                                        val t = dmText.trim()
+                                        if (t.isNotEmpty()) { repo.sync.sendRoom("danmaku", t); showDanmaku = true; dmText = "" }
+                                    }),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            Text(
+                                "发弹幕", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clip(RoundedCornerShape(50)).background(c.primary)
+                                    .clickable {
+                                        val t = dmText.trim()
+                                        if (t.isNotEmpty()) { repo.sync.sendRoom("danmaku", t); showDanmaku = true; dmText = "" }
+                                    }.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1159,6 +1378,52 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                 if (showPoke) {
                     Text("💗 TA 想你了", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold,
                         modifier = Modifier.align(Alignment.Center).clip(RoundedCornerShape(50)).background(Color(0x99FF6E9C)).padding(horizontal = 14.dp, vertical = 8.dp))
+                }
+            }
+
+            // 弹幕输入条：就在视频正下方，竖屏一眼就能看到，回车/点按钮直接飘上屏
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(top = 8.dp)
+                    .clip(RoundedCornerShape(50)).background(c.card.copy(alpha = 0.95f))
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.weight(1f)) {
+                    if (dmText.isEmpty()) Text("写句话，飘成弹幕上屏…", color = c.sub, fontSize = 14.sp)
+                    BasicTextField(
+                        value = dmText, onValueChange = { dmText = it.take(40) },
+                        textStyle = TextStyle(color = c.text, fontSize = 14.sp), singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = {
+                            val t = dmText.trim()
+                            if (t.isNotEmpty()) { repo.sync.sendRoom("danmaku", t); showDanmaku = true; dmText = "" }
+                        }),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "发弹幕", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clip(RoundedCornerShape(50))
+                        .background(Brush.horizontalGradient(listOf(c.primary, c.secondary)))
+                        .clickable {
+                            val t = dmText.trim()
+                            if (t.isNotEmpty()) { repo.sync.sendRoom("danmaku", t); showDanmaku = true; dmText = "" }
+                        }.padding(horizontal = 14.dp, vertical = 7.dp)
+                )
+            }
+            // 快捷弹幕
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf("哈哈哈哈", "太好看了", "注意这里", "泪目了", "好甜💗").forEach { q ->
+                    Text(
+                        q, color = c.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                        modifier = Modifier.clip(RoundedCornerShape(50)).background(c.primary.copy(alpha = 0.14f))
+                            .clickable { repo.sync.sendRoom("danmaku", q); showDanmaku = true }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
                 }
             }
 
