@@ -1,5 +1,8 @@
 ﻿package com.ourspace.app.ui.screens
 
+import androidx.compose.foundation.layout.heightIn
+import com.ourspace.app.R
+import android.view.LayoutInflater
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.Image
@@ -1150,7 +1153,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
     LaunchedEffect(Unit) {
         while (true) {
             delay(1000)
-            val cutoff = System.currentTimeMillis() - 6000
+            val cutoff = System.currentTimeMillis() - 8500
             danmakuList.removeAll { it.second < cutoff }
         }
     }
@@ -1241,9 +1244,9 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                     val anim = remember { Animatable(0f) }
                     LaunchedEffect(ts) {
                         anim.snapTo(0f)
-                        anim.animateTo(1f, tween(durationMillis = 7000 + (idx % 3) * 400, easing = LinearEasing))
+                        anim.animateTo(1f, tween(durationMillis = 6200 + (idx % 3) * 300, easing = LinearEasing))
                     }
-                    val lane = idx % 5
+                    val lane = ((ts / 100).toInt()) % 5
                     Text(
                         text, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1,
                         modifier = Modifier
@@ -1383,7 +1386,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                                     keyboardActions = KeyboardActions(onSend = {
                                         val t = dmText.trim()
-                                        if (t.isNotEmpty()) { repo.sync.sendRoom("danmaku", t); showDanmaku = true; dmText = "" }
+                                        if (t.isNotEmpty()) { repo.sync.sendRoom("danmaku", t); danmakuList.add(t to System.currentTimeMillis()); showDanmaku = true; dmText = "" }
                                     }),
                                     modifier = Modifier.fillMaxWidth()
                                 )
@@ -1393,7 +1396,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                                 modifier = Modifier.clip(RoundedCornerShape(50)).background(c.primary)
                                     .clickable {
                                         val t = dmText.trim()
-                                        if (t.isNotEmpty()) { repo.sync.sendRoom("danmaku", t); showDanmaku = true; dmText = "" }
+                                        if (t.isNotEmpty()) { repo.sync.sendRoom("danmaku", t); danmakuList.add(t to System.currentTimeMillis()); showDanmaku = true; dmText = "" }
                                     }.padding(horizontal = 12.dp, vertical = 6.dp)
                             )
                         }
@@ -1460,7 +1463,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(onSend = {
                             val t = dmText.trim()
-                            if (t.isNotEmpty()) { repo.sync.sendRoom("danmaku", t); showDanmaku = true; dmText = "" }
+                            if (t.isNotEmpty()) { repo.sync.sendRoom("danmaku", t); danmakuList.add(t to System.currentTimeMillis()); showDanmaku = true; dmText = "" }
                         }),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1472,7 +1475,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                         .background(Brush.horizontalGradient(listOf(c.primary, c.secondary)))
                         .clickable {
                             val t = dmText.trim()
-                            if (t.isNotEmpty()) { repo.sync.sendRoom("danmaku", t); showDanmaku = true; dmText = "" }
+                            if (t.isNotEmpty()) { repo.sync.sendRoom("danmaku", t); danmakuList.add(t to System.currentTimeMillis()); showDanmaku = true; dmText = "" }
                         }.padding(horizontal = 14.dp, vertical = 7.dp)
                 )
             }
@@ -1486,7 +1489,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                     Text(
                         q, color = c.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1,
                         modifier = Modifier.clip(RoundedCornerShape(50)).background(c.primary.copy(alpha = 0.14f))
-                            .clickable { repo.sync.sendRoom("danmaku", q); showDanmaku = true }
+                            .clickable { repo.sync.sendRoom("danmaku", q); danmakuList.add(q to System.currentTimeMillis()); showDanmaku = true }
                             .padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
@@ -1561,7 +1564,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                 if (chatMsgs.isNotEmpty()) listState.animateScrollToItem(chatMsgs.size - 1)
             }
             Column(
-                Modifier.weight(1f).fillMaxWidth().padding(horizontal = 14.dp).padding(top = 8.dp)
+                Modifier.weight(1f).heightIn(min = 72.dp).fillMaxWidth().padding(horizontal = 14.dp).padding(top = 8.dp)
                     .clip(RoundedCornerShape(20.dp))
                     .background(c.card.copy(alpha = 0.78f))
                     .padding(horizontal = 10.dp, vertical = 6.dp)
@@ -1709,12 +1712,17 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
 private fun VideoSurface(exo: ExoPlayer, modifier: Modifier = Modifier) {
     AndroidView(
         factory = { ctx ->
-            PlayerView(ctx).apply {
+            // 用 view_film_player.xml：surface_type=texture_view，画面才不会被独立图层「挖洞」，
+            // Compose 画的弹幕 / 缓冲提示 / 想你了 才能盖在视频上面
+            (LayoutInflater.from(ctx).inflate(R.layout.view_film_player, null) as PlayerView).apply {
                 player = exo
                 useController = false
                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                 layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             }
+        },
+        update = { pv ->
+            if (pv.player !== exo) pv.player = exo
         },
         modifier = modifier
     )
