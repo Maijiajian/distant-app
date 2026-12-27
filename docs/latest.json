@@ -1,8 +1,8 @@
 {
-  "version": "1.3.8",
-  "size": 5670450,
-  "apk": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.8/OurSpace-v1.3.8.apk",
-  "mirror": "https://maijiajian.github.io/distant-app/release/OurSpace-v1.3.8.apk",
+  "version": "1.3.9",
+  "size": 5686834,
+  "apk": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.9/OurSpace-v1.3.9.apk",
+  "mirror": "https://maijiajian.github.io/distant-app/release/OurSpace-v1.3.9.apk",
   "page": "https://maijiajian.github.io/distant-app/",
-  "notes": "OurSpace v1.3.8（自动构建发布 ✅）覆盖安装即可，聊天 / 照片 / 空间数据都会保留"
+  "notes": "OurSpace v1.3.9（自动构建发布 ✅）覆盖安装即可，聊天 / 照片 / 空间数据都会保留"
 }
