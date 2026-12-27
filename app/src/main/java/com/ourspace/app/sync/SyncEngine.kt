@@ -636,12 +636,19 @@ class SyncEngine(private val repo: SpaceRepository) {
 
     private suspend fun kickBlobs() {
         if (client?.isConnected() != true) return
-        if (!repo.partnerOnline.value) return
+        repo.retryMissingPartnerBlobs()
         val pending = repo.store.pendingBlobs.toList()
+        if (pending.isEmpty()) return
         val now = System.currentTimeMillis()
+        // 以前要求「TA 在线」才补发：对方在线状态一旦没收到（或刚上线那一下丢了包），照片就永远卡在「同步中」
+        val online = repo.partnerOnline.value
         for (id in pending) {
             val last = blobSentAt[id] ?: 0L
-            val throttle = if (id.startsWith("vid_")) 45_000L else 5_000L
+            val throttle = when {
+                id.startsWith("vid_") -> 45_000L
+                online -> 5_000L
+                else -> 20_000L
+            }
             if (now - last < throttle) continue
             sendBlobNow(id)
         }

@@ -396,6 +396,7 @@
     var asm = S.assemblies[blobId];
     if (!asm || asm.total !== total) { asm = { total: total, parts: new Array(total), have: 0 }; S.assemblies[blobId] = asm; }
     if (asm.parts[idx] === undefined) { asm.parts[idx] = data; asm.have++; }
+    asm.updatedAt = Date.now();
     S.blobProgress[blobId] = asm.have / total;
     if (S.view === 'main' && S.tab === 3) scheduleRender();
     if (asm.have === asm.total) {
@@ -812,11 +813,14 @@
   }
 
   function kickBlobs() {
-    if (!S.space || !S.mqtt || !S.mqtt.connected || !S.partnerOnline) return;
+    if (!S.space || !S.mqtt || !S.mqtt.connected) return;
+    if (!S.pendingBlobs.length) return;
     var now = Date.now();
+    // 以前要求「TA 在线」才补发：一旦对方在线状态没收到（或对方刚上线那一下丢了消息），照片就永远卡住
+    var gap = S.partnerOnline ? 5000 : 20000;
     for (var i = 0; i < S.pendingBlobs.length; i++) {
       var id = S.pendingBlobs[i];
-      if (now - (S.sentAt[id] || 0) < 5000) continue;
+      if (now - (S.sentAt[id] || 0) < gap) continue;
       S.sentAt[id] = now;
       uploadBlob(id);
     }
@@ -918,9 +922,12 @@
     if (!S.space || !S.state || !S.mqtt || !S.mqtt.connected) return;
     var now = Date.now();
     var ask = function (id) {
-      if (!id || S.urlCache[id] || S.assemblies[id] || S.sendingBlob[id]) return;
+      if (!id || S.urlCache[id] || S.sendingBlob[id]) return;
       if (S.pendingBlobs.indexOf(id) >= 0) return;
+      var asm = S.assemblies[id];
+      if (asm && now - (asm.updatedAt || 0) < 12000) return; // 正在收而且还在动，先别重复要
       if (now - (blobReqAt[id] || 0) < 3500) return;
+      if (asm) delete S.assemblies[id]; // 收了一半卡住：丢掉残片重新要一次
       blobReqAt[id] = now;
       sendRoom('blobreq', '', id);
     };
@@ -2240,10 +2247,10 @@
   function slotOf(index) { return index < HAND_SLOTS.length ? HAND_SLOTS[index] : extraSlot(index); }
 
   var TREE_MAX_BOTTOM = TREE_H * 0.88;
-  var STRING_INSET = 0.1;
+  var STRING_INSET = 0.12;
   var BOX_GAP = 3;
-  // 盒子尺寸按「吊绳 + 卡片（图 + 标题条）」实际像素比例换算到 640 单位坐标
-  var ORN_BOX = { w: TREE_W * 0.135, h: TREE_W * 0.135 * 1.39 };
+  // 盒子尺寸按「吊绳 + 相片卡」实际像素比例换算到 640 单位坐标（卡片只有图片，接近正方形）
+  var ORN_BOX = { w: TREE_W * 0.135, h: TREE_W * 0.135 * 1.16 };
   var TREE_CANDIDATES = (function () {
     var list = [], seen = {};
     function push(x, y) {
@@ -2363,7 +2370,6 @@
           '<div class="orn-string"></div>' +
           '<div class="orn-card">' +
           '<div class="orn-ph">' + (u ? '<img src="' + u + '" alt="">' : '<span>' + esc(tip) + '</span>') + '</div>' +
-          '<div class="orn-cap">' + esc(p.title || '我们的瞬间') + '</div>' +
           '</div></div></div></div>';
       }).join('');
       h += '<div class="tree-wrap"><img class="tree-art" src="hand-tree.webp" alt="照片树" draggable="false">' +

@@ -480,6 +480,17 @@ class SpaceRepository(app: Application) {
 
     private val blobReqAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
+    /** 定时补拉：对方照片 / 头像本地还没有就再去要一次（本身有 3 秒节流，不会刷屏） */
+    fun retryMissingPartnerBlobs() {
+        val st = _state.value
+        val pid = store.partnerId ?: return
+        val pAv = st.profiles[pid]?.avatar
+        if (pAv != null && pAv.startsWith("p:")) requestBlobIfMissing(pAv.removePrefix("p:"))
+        st.photos.filter { it.from != myId && !it.deleted }.takeLast(12).forEach { p ->
+            if (!blobFile(p.id).exists()) requestBlobIfMissing(p.id)
+        }
+    }
+
     fun requestBlobIfMissing(blobId: String) {
         scope.launch {
             if (!blobFile(blobId).exists()) {

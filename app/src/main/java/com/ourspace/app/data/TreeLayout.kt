@@ -15,10 +15,10 @@ object TreeLayout {
     const val H = 800f
     private const val GOLDEN = 0.6180339887498949
     private const val MAX_BOTTOM = H * 0.88f
-    private const val STRING_INSET = 0.1f
+    private const val STRING_INSET = 0.12f
     private const val BOX_GAP = 3f
     private const val BOX_W = W * 0.135f
-    private const val BOX_H = BOX_W * 1.39f
+    private const val BOX_H = BOX_W * 1.16f
     private val TIER_SLOT_COUNTS = intArrayOf(1, 2, 3, 5, 7, 9)
 
     data class Spot(val xPercent: Float, val yPercent: Float)

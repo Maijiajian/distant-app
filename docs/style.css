@@ -341,13 +341,11 @@ label.fld { display: block; font-size: 12px; font-weight: 800; color: var(--sub)
 @keyframes ornSwing { from { transform: rotate(-2.4deg); } to { transform: rotate(2.4deg); } }
 .orn-string { width: 2px; height: 8px; margin: 0 auto; background: linear-gradient(180deg, rgba(200, 225, 255, .15), rgba(214, 232, 255, .9)); border-radius: 2px; }
 .orn-card {
-  background: linear-gradient(180deg, #FFFFFF, #E9EFFF); border-radius: 7px; padding: 3px 3px 4px;
+  background: linear-gradient(180deg, #FFFFFF, #E9EFFF); border-radius: 7px; padding: 3px;
   box-shadow: 0 8px 16px rgba(2, 5, 22, .6), 0 0 0 1px rgba(180, 205, 255, .6), 0 0 14px rgba(123, 216, 255, .35);
 }
 .orn-ph { width: 100%; aspect-ratio: 1; border-radius: 4px; overflow: hidden; background: linear-gradient(140deg, #E9EEFF, #DDE6FF); display: grid; place-items: center; font-size: 8px; color: #6A76A8; font-weight: 800; }
 .orn-ph img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.orn-cap { font-size: 8.5px; font-weight: 900; color: #33406E; margin-top: 2px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.2; }
-@media (max-width: 380px) { .orn-cap { font-size: 7px; } }
 
 /* ---------------- 时间轴 & 列表 ---------------- */
 .tl-item { display: flex; gap: 10px; margin-bottom: 12px; position: relative; }

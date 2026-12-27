@@ -1,4 +1,4 @@
-package com.ourspace.app.ui.components
+﻿package com.ourspace.app.ui.components
 
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -34,12 +33,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.ourspace.app.R
 import com.ourspace.app.data.PhotoMeta
 import com.ourspace.app.data.SpaceRepository
@@ -140,16 +135,6 @@ private fun OrnamentCard(
             ) {
                 BlobImage(repo, meta.id, Modifier.fillMaxSize())
             }
-            Text(
-                text = meta.title.ifEmpty { "我们的瞬间" },
-                color = Color(0xFF33406E),
-                fontSize = (cardW.value * 0.16f).coerceIn(6.5f, 12f).sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(top = cardW * 0.04f)
-            )
         }
     }
 }

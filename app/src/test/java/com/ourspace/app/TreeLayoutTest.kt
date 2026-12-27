@@ -12,8 +12,8 @@ class TreeLayoutTest {
         val cx = xPercent / 100f * TreeLayout.W
         val cy = yPercent / 100f * TreeLayout.H
         val w = TreeLayout.W * 0.135f * scale
-        val h = w * 1.39f
-        return floatArrayOf(cx - w / 2f, cy + h * 0.1f, cx + w / 2f, cy + h)
+        val h = w * 1.16f
+        return floatArrayOf(cx - w / 2f, cy + h * 0.12f, cx + w / 2f, cy + h)
     }
 
     @Test
