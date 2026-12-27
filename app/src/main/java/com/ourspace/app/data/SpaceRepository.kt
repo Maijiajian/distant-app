@@ -102,6 +102,18 @@ class SpaceRepository(app: Application) {
         uiTick.value = uiTick.value + 1
     }
 
+    /** 这个空间的 8 位编号（由 spaceId 派生，两台手机一致） */
+    val spaceNo: String get() = store.spaceId?.let { SpaceAdmin.spaceNo(it) } ?: ""
+
+    /** 设置/清空管理口令：设置后立刻把这个空间登记到管理后台（密钥用口令加密） */
+    fun setAdminPwd(pwd: String) {
+        store.adminPwd = pwd.trim()
+        scope.launch {
+            store.spaceId?.let { sync.publishAdminReg(true) }
+        }
+        touchUi()
+    }
+
     fun setBlobProgress(id: String, p: Float) {
         val cur = blobProgress.value.toMutableMap()
         cur[id] = p.coerceIn(0f, 1f)

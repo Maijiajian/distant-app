@@ -1,0 +1,68 @@
+﻿<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>OurSpace · 管理后台</title>
+  <meta name="theme-color" content="#0F1540">
+  <link rel="icon" href="icon-192.png">
+  <link rel="stylesheet" href="style.css?v=11">
+  <style>
+    body { overflow-y: auto; }
+    #adm { max-width: 760px; margin: 0 auto; padding: 18px 14px 60px; position: relative; z-index: 2; }
+    .adm-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+    .adm-head .logo-mark img { width: 38px; height: 38px; border-radius: 12px; }
+    .adm-head h1 { font-size: 19px; font-weight: 900; color: #EAF1FF; margin: 0; }
+    .adm-head .sub { font-size: 12px; color: #A9B6E6; }
+    .adm-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    .adm-table th, .adm-table td { padding: 8px 6px; text-align: left; border-bottom: 1px solid rgba(140, 165, 255, .16); color: #E7EDFF; }
+    .adm-table th { color: #A9B6E6; font-weight: 700; font-size: 12px; }
+    .adm-table tr.sel td { background: rgba(123, 216, 255, .1); }
+    .adm-no { font-weight: 900; letter-spacing: 1px; color: #7BD8FF; white-space: nowrap; }
+    .adm-mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; color: #A9B6E6; word-break: break-all; }
+    .adm-msg { padding: 6px 0; border-bottom: 1px dashed rgba(140, 165, 255, .14); }
+    .adm-msg b { color: #7BD8FF; }
+    .adm-photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; margin-top: 8px; }
+    .adm-photos .ph, .adm-photos img { width: 100%; aspect-ratio: 1; border-radius: 10px; object-fit: cover; display: block; }
+    .adm-photos .ph { background: linear-gradient(140deg, rgba(123, 216, 255, .18), rgba(167, 139, 250, .18)); display: grid; place-items: center; font-size: 11px; color: #A9B6E6; text-align: center; padding: 4px; }
+    .adm-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    #admPwd { flex: 1; min-width: 160px; }
+    .adm-note { font-size: 12px; color: #A9B6E6; line-height: 1.7; }
+  </style>
+</head>
+<body>
+  <div id="starfield" aria-hidden="true"></div>
+  <div id="adm">
+    <div class="adm-head">
+      <div class="logo-mark"><img src="icon-192.png" alt="OurSpace"></div>
+      <div class="grow">
+        <h1>🛠 OurSpace 管理后台</h1>
+        <div class="sub">输入管理口令，查看登记过的空间与里面的数据</div>
+      </div>
+      <a class="chip tap" href="index.html">← 回到 App</a>
+    </div>
+
+    <div class="card">
+      <div class="sec">🔑 管理口令</div>
+      <div class="row" style="gap:8px">
+        <input id="admPwd" type="password" placeholder="管理口令（和 App / 网页里设置的一致）">
+        <button class="btn" id="admGo">进入后台</button>
+      </div>
+      <div class="adm-note mt10">
+        空间里的内容仍然保存在设备上，登记表里只有：空间编号、空间名、成员昵称、统计，以及用这个口令加密过的空间密钥。<br>
+        口令错误时什么都解不开 —— 忘了口令就只能让客户端重新设置一个新的。
+      </div>
+    </div>
+
+    <div class="card" id="admList">
+      <div class="sec">📋 已登记的空间 <span class="grow"></span><span class="small" id="admCount"></span></div>
+      <div class="muted" id="admListBody">还没连接。输入管理口令后点「进入后台」。</div>
+    </div>
+
+    <div id="admDetail"></div>
+  </div>
+  <div id="toasts"></div>
+  <script src="core.js?v=11"></script>
+  <script src="admin.js?v=2"></script>
+</body>
+</html>

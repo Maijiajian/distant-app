@@ -104,6 +104,7 @@ fun UsScreen(repo: SpaceRepository, onOpenChat: () -> Unit, onOpenInvite: () -> 
     var brokerTmp by remember { mutableStateOf("") }
     var previewPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var showCloud by remember { mutableStateOf(false) }
+    var showAdmin by remember { mutableStateOf(false) }
     val uiTick by repo.uiTick.collectAsState()
 
     val bgPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -166,6 +167,9 @@ fun UsScreen(repo: SpaceRepository, onOpenChat: () -> Unit, onOpenInvite: () -> 
                         PillTag("绑定人数 ${if (partner != null) "2 / 2" else "1 / 2"}", c.primary)
                         PillTag("权限：仅限双方", c.secondary)
                         PillTag(if (partner != null) "邀请已关闭" else "等待 TA 加入", c.accent)
+                    }
+                    if (repo.spaceNo.isNotEmpty()) {
+                        Text("空间编号 ${repo.spaceNo}", color = c.primary, fontSize = 13.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(top = 8.dp))
                     }
                     if (partner != null && repo.store.boundAt > 0) {
                         Text("绑定于 ${Dates.yearMonthDay(repo.store.boundAt)}", color = c.sub, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp))
@@ -435,6 +439,33 @@ fun UsScreen(repo: SpaceRepository, onOpenChat: () -> Unit, onOpenInvite: () -> 
                 }
             }
 
+            // ---- 管理后台 ----
+            Spacer(Modifier.height(12.dp))
+            GlassCard(Modifier.fillMaxWidth()) {
+                Column {
+                    SectionTitle("管理后台", "🛠", trailing = {
+                        if (repo.store.adminPwd.isNotBlank()) PillTag("已登记", Color(0xFF4ED49A))
+                    })
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "这个空间的编号是 ${repo.spaceNo.ifEmpty { "—" }}。设置一个「管理口令」后，空间会带着编号登记到后台（空间密钥用管理口令加密），" +
+                            "用同一个口令就能看到这个空间里的留言、照片、位置等数据。清空口令即退回只有你们俩能看。",
+                        color = c.sub, fontSize = 11.sp, lineHeight = 17.sp
+                    )
+                    var pwdTmp by remember { mutableStateOf(repo.store.adminPwd) }
+                    Spacer(Modifier.height(8.dp))
+                    CuteTextField(pwdTmp, { pwdTmp = it }, placeholder = "管理口令（后台和本机都填这个）", label = "管理口令")
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CuteButton("保存口令", {
+                            repo.setAdminPwd(pwdTmp)
+                            repo.toasts.tryEmit(if (pwdTmp.isBlank()) "已清空管理口令：后台看不到这个空间" else "管理口令已保存，空间已登记到后台")
+                        }, icon = "💾", small = true, modifier = Modifier.weight(1f))
+                        CuteButton("打开管理后台", { showAdmin = true }, icon = "🛠", gradient = false, small = true, modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+
             // ---- 情侣绑定 / 退出空间 ----
             if (partner != null) {
                 Spacer(Modifier.height(12.dp))
@@ -568,6 +599,9 @@ fun UsScreen(repo: SpaceRepository, onOpenChat: () -> Unit, onOpenInvite: () -> 
     }
     if (showCloud) {
         CloudPanelDialog(repo) { showCloud = false; repo.touchUi() }
+    }
+    if (showAdmin) {
+        AdminConsoleDialog(repo) { showAdmin = false; repo.touchUi() }
     }
     if (showUnbind1) {
         CuteDialog(

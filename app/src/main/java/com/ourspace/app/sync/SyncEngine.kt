@@ -4,12 +4,15 @@ import android.util.Log
 import com.ourspace.app.core.Crypto
 import com.ourspace.app.core.Topics
 import com.ourspace.app.data.AppJson
+import com.ourspace.app.data.AdminRegMember
+import com.ourspace.app.data.AdminRegStats
 import com.ourspace.app.data.BindPayload
 import com.ourspace.app.data.BlobAck
 import com.ourspace.app.data.JoinRequest
 import com.ourspace.app.data.JoinResponse
 import com.ourspace.app.data.Presence
 import com.ourspace.app.data.RoomMsg
+import com.ourspace.app.data.SpaceAdmin
 import com.ourspace.app.data.SpaceRepository
 import com.ourspace.app.data.Profile
 import kotlinx.coroutines.Dispatchers
@@ -48,6 +51,7 @@ class SyncEngine(private val repo: SpaceRepository) {
     @Volatile private var joinRequestTs: Long = 0
     private val recentlyApproved = HashMap<String, Pair<Long, ByteArray>>() // userId -> (ts, responseBytes)
     @Volatile private var lastExpiredNoticeAt = 0L
+    @Volatile private var lastAdminRegAt = 0L
     private val blobSentAt = ConcurrentHashMap<String, Long>()
     private val sendingNow = HashSet<String>()
 
@@ -189,6 +193,7 @@ class SyncEngine(private val repo: SpaceRepository) {
         publishPresenceNow()
         publishStateNow()
         kickBlobs()
+        publishAdminReg(false)
         joinCode?.let { publishJoinRequestNow() }
     }
 
@@ -219,6 +224,11 @@ class SyncEngine(private val repo: SpaceRepository) {
                     kickBlobs()
                 } catch (e: Exception) {
                     elog("blob loop", e)
+                }
+                try {
+                    publishAdminReg(false)
+                } catch (e: Exception) {
+                    elog("admin reg loop", e)
                 }
             }
         }
@@ -282,6 +292,49 @@ class SyncEngine(private val repo: SpaceRepository) {
         val enc = Crypto.encrypt(key, bytes, "state")
         client?.publish(Topics.state(sid), enc, retain = true)
         lastPublishAt = System.currentTimeMillis()
+        publishAdminReg(false)
+    }
+
+    /**
+     * 把「空间编号 + 空间密钥 + 基本信息」用管理口令加密后保留发布到管理登记主题。
+     * 只有知道管理口令的人才能解开；没设置管理口令时什么都不发（保持纯端到端加密）。
+     */
+    suspend fun publishAdminReg(force: Boolean) {
+        val sid = currentSpaceId ?: return
+        val keyB64 = repo.store.spaceKeyB64 ?: return
+        val pwd = repo.store.adminPwd
+        if (pwd.isEmpty()) return
+        if (client?.isConnected() != true) return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastAdminRegAt < 30_000L) return
+        try {
+            val st = repo.state.value
+            val uids = listOfNotNull(repo.myId, repo.store.partnerId)
+            val members = uids.map { uid ->
+                val p = st.profiles[uid]
+                AdminRegMember(
+                    id = uid,
+                    nick = p?.nickname?.takeIf { it.isNotBlank() } ?: repo.store.nickname.ifBlank { "TA" },
+                    av = p?.avatar ?: repo.store.avatar
+                )
+            }
+            val stats = AdminRegStats(
+                photos = st.photos.count { !it.deleted },
+                msgs = st.messages.size,
+                annivs = st.anniversaries.count { !it.deleted },
+                events = st.events.count { !it.deleted },
+                places = st.places.count { !it.deleted }
+            )
+            val info = SpaceAdmin.buildRegInfo(
+                spaceId = sid, spaceKeyB64 = keyB64,
+                spaceName = st.meta.spaceName.ifBlank { repo.store.spaceName },
+                boundAt = repo.store.boundAt, members = members, stats = stats, device = "app", regAt = now
+            )
+            val payload = SpaceAdmin.encryptReg(info, pwd)
+            if (client?.publish(SpaceAdmin.regTopic(sid), payload, retain = true) == true) lastAdminRegAt = now
+        } catch (e: Exception) {
+            elog("publishAdminReg", e)
+        }
     }
 
     /**

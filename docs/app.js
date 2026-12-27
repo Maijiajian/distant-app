@@ -61,7 +61,8 @@
     createDraft: { avatar: 'bunny' },
     placeDraft: null, lastPokeAt: 0,
     localVideo: null, vidAsm: {}, vidUrls: {}, vidRequested: {}, vidSent: {},
-    mapZoom: null, lastViewKey: '', pendingInvite: ''
+    mapZoom: null, lastViewKey: '', pendingInvite: '',
+    adminPwd: LS.get('os.adminPwd', ''), adminRegAt: 0, spaceNo: ''
   };
   if (!S.id.nickname) S.id.nickname = '';
   LS.set('os.id', S.id);
@@ -203,6 +204,56 @@
       var enc = await C.aesEnc(spaceKey(), C.utf8(JSON.stringify(S.state)), 'state');
       S.mqtt.publish(C.topics.state(S.space.spaceId), enc, true);
     } catch (e) { console.warn('publishState', e); }
+    registerAdmin(false);
+  }
+
+  /* ============================================================
+   *  后台管理登记：把「空间编号 + 空间密钥 + 基本信息」用管理口令加密后保留发布
+   *  只有知道管理口令的人（管理后台）才能解开，公共节点上只有密文
+   * ============================================================ */
+  function refreshSpaceNo() {
+    if (!S.space || !S.space.spaceId) { S.spaceNo = ''; return Promise.resolve(''); }
+    return C.spaceNo(S.space.spaceId).then(function (no) { S.spaceNo = no; return no; });
+  }
+  function adminRegPayload() {
+    var st = S.state || C.defaultState();
+    var live = function (arr) { return (arr || []).filter(function (x) { return x && !x.deleted; }); };
+    var members = [];
+    [S.id.userId, S.space.partnerId].forEach(function (uid) {
+      if (!uid) return;
+      var p = profileOf(uid) || (uid === S.id.userId ? myProfile() : null);
+      members.push({ id: uid, nick: (p && p.nickname) || 'TA', av: (p && p.avatar) || 'bunny' });
+    });
+    return {
+      v: 1, spaceId: S.space.spaceId, spaceNo: S.spaceNo || '',
+      key: S.space.spaceKeyB64, name: (st.meta && st.meta.spaceName) || '我们的星河小屋',
+      boundAt: S.space.boundAt || 0, regAt: Date.now(), device: 'web',
+      members: members,
+      stats: {
+        photos: live(st.photos).length, msgs: (st.messages || []).length,
+        annivs: live(st.anniversaries).length, events: live(st.events).length, places: live(st.places).length
+      }
+    };
+  }
+  async function registerAdmin(force) {
+    if (!S.space || !S.space.spaceId || !S.adminPwd || !S.mqtt || !S.mqtt.connected) return false;
+    if (!force && Date.now() - (S.adminRegAt || 0) < 30000) return false;
+    try {
+      if (!S.spaceNo) await refreshSpaceNo();
+      var key = await C.adminKey(S.adminPwd);
+      var enc = await C.aesEnc(key, C.utf8(JSON.stringify(adminRegPayload())), C.ADMIN_REG_AAD);
+      var ok = S.mqtt.publish(C.adminRegTopic(S.space.spaceId), enc, true);
+      if (ok) S.adminRegAt = Date.now();
+      if (force) scheduleRender();
+      return !!ok;
+    } catch (e) { console.warn('registerAdmin', e); return false; }
+  }
+  function setAdminPwd(pwd) {
+    S.adminPwd = String(pwd || '').trim();
+    if (S.adminPwd) LS.set('os.adminPwd', S.adminPwd); else LS.del('os.adminPwd');
+    S.adminRegAt = 0;
+    registerAdmin(true);
+    toast(S.adminPwd ? '🛠 管理口令已保存，这个空间已登记到后台' : '已清空管理口令：后台将看不到这个空间', 2600);
   }
 
   /* ============================================================
@@ -248,6 +299,7 @@
         publishPresence(true);
         publishState();
         kickBlobs();
+        refreshSpaceNo().then(function () { registerAdmin(false); scheduleRender(); });
         scheduleRender();
       },
       onDisconnected: function () { S.conn = false; scheduleRender(); },
@@ -2471,7 +2523,16 @@
       '<div class="muted">' + esc(meta.spaceName || '我们的星河小屋') +
       '<br>在一起：' + esc(meta.togetherSince || '未设置') +
       '<br>' + (meta.nextMeet ? ('下次见面：' + esc(meta.nextMeet)) : '尚未设置见面日') +
+      '<br>空间编号：<b style="letter-spacing:.5px">' + esc(S.spaceNo || '计算中…') + '</b>' +
       '<br>空间 ID：' + esc((S.space.spaceId || '').slice(0, 10)) + '…</div></div>';
+    h += '<div class="card"><div class="sec">🛠 后台管理登记</div>' +
+      '<div class="muted">设置一个「管理口令」后，这个空间会带着编号登记到管理后台（空间密钥用管理口令加密，只有知道口令的人才能看到里面的内容）。想换回端到端只有你们俩知道，清空口令即可。</div>' +
+      '<div class="row mt10" style="gap:6px"><input id="adminPwdInput" type="password" placeholder="管理口令（自己和后台都知道的一串字）" value="' + esc(S.adminPwd || '') + '">' +
+      '<button class="btn sm" data-act="save-admin-pwd">保存</button></div>' +
+      '<div class="small mt6">' + (S.adminPwd
+        ? ('✅ 管理口令已设置 · 空间编号 <b>' + esc(S.spaceNo || '…') + '</b> · ' + (S.adminRegAt ? ('已登记（' + esc(C.fmtDateTime(S.adminRegAt)) + '）') : '正在登记…'))
+        : '⚠️ 还没设置管理口令：管理后台看不到这个空间的内容') + '</div>' +
+      '<div class="small mt6">后台地址：<a href="admin.html" target="_blank" rel="noopener">admin.html</a>（用同一个管理口令进入）</div></div>';
     h += '<div class="card"><div class="sec">🧰 更多</div>' +
       '<div class="list-row" data-act="open-modal" data-arg="status"><span class="ic">💭</span><div class="grow">' +
       '<div style="font-weight:700;font-size:13px">我的状态</div><div class="small">让 TA 知道你正在做什么</div></div><span class="small">›</span></div>' +
@@ -2617,6 +2678,7 @@
       case 'copy-invite-link': copyText(inviteLink(), '邀请链接已复制，发给 TA 打开就能加入'); break;
       case 'share-code': shareInvite(); break;
       case 'regen-invite': regenInvite(); break;
+      case 'save-admin-pwd': { var el = $('adminPwdInput'); setAdminPwd(el ? el.value : ''); break; }
       case 'revoke-invite': revokeInvite(); break;
       case 'approve': {
         var reqs = S.inviteRequests || [];
@@ -2839,6 +2901,7 @@
       kickBlobs();
       requestMissingBlobs();
       ensureBlobUrls();
+      registerAdmin(false);
     }, 4000);
     setInterval(function () {
       if (!S.space || !S.space.spaceId) return;

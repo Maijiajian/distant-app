@@ -14,6 +14,7 @@
 | `app.js` | 界面与同步引擎（绑定握手、照片分片、照片树摆放算法、位置地图、影院同步、弹幕…） |
 | `hand-tree.webp` | 照片树的树身插画（照片按算法挂在上面） |
 | `manifest.webmanifest`、`icon-*.png` | PWA（可添加到主屏幕） |
+| `admin.html`、`admin.js` | 管理后台（输入管理口令，看登记过的空间：编号、成员、留言、照片、位置等） |
 | `interop-vector.json`、`web-interop-test.js` | JS ↔ Kotlin 互通测试向量与校验脚本（`node docs/web-interop-test.js`） |
 | `e2e-join-test.js` | Node 端模拟「加入方」的互通测试：`node docs/e2e-join-test.js <邀请码>`，配合网页里创建的邀请码可验证 握手 → 绑定 → 加密状态同步 全流程 |
 

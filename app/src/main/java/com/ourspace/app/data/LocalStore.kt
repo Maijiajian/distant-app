@@ -156,6 +156,11 @@ class LocalStore(context: Context) {
         get() = sp.getStringSet("ghUploadedPhotos", emptySet()) ?: emptySet()
         set(v) = sp.edit().putStringSet("ghUploadedPhotos", v).apply()
 
+    // ---- 管理口令：设置后空间会带着编号登记到管理后台（空间密钥用这个口令加密）----
+    var adminPwd: String
+        get() = sp.getString("adminPwd", "") ?: ""
+        set(v) = sp.edit().putString("adminPwd", v).apply()
+
     // ---- 还没绑定对方时，是否已经选择「先进入空间逛逛」（记住选择，下次启动直接进空间）----
     var enteredAnyway: Boolean
         get() = sp.getBoolean("enteredAnyway", false)

@@ -88,6 +88,24 @@
   const genSpaceId = () => bytesToHex(rand(16));
   const genSpaceKey = () => rand(32);
   const genId = () => bytesToHex(rand(8));
+
+  /**
+   * 空间编号：由 spaceId 派生的 8 位数字（两边算出来完全一致，不需要同步），
+   * 显示成 4+4，例如「4821 7390」。算法必须与 App 端 SpaceAdmin.spaceNo 一致。
+   */
+  async function spaceNo(spaceId) {
+    var h = await sha256(utf8(String(spaceId == null ? '' : spaceId)));
+    var n = ((h[0] << 24) | (h[1] << 16) | (h[2] << 8) | h[3]) >>> 0;
+    var s = String(n % 100000000);
+    while (s.length < 8) s = '0' + s;
+    return s.slice(0, 4) + ' ' + s.slice(4);
+  }
+  /** 管理口令 -> 管理密钥（后台登记表用；没有口令谁也解不开登记表） */
+  async function adminKey(pwd) {
+    return sha256(utf8('os-admin-v1|' + String(pwd == null ? '' : pwd)));
+  }
+  const adminRegTopic = spaceId => 'os/v1/admin/reg/' + spaceId;
+  const ADMIN_REG_AAD = 'admin-reg';
   const topics = {
     state: id => `os/v1/s/${id}/state`,
     presence: (id, uid) => `os/v1/s/${id}/p/${uid}`,
@@ -334,7 +352,8 @@
   globalThis.OSCore = {
     rand, bytesToB64u, b64uToBytes, bytesToHex, concat, u16, u32, readU16, sha256, sha256Hex, utf8, fromUtf8,
     aesEnc, aesDec, genEcKey, ecdh, hkdf, genInviteCode, normalizeCode, extractCode, formatCode, inviteTopic, inviteRespTopic,
-    genUserId, genSpaceId, genSpaceKey, genId, topics, Mqtt, defaultState, defaultRoom, merge,
+    genUserId, genSpaceId, genSpaceKey, genId, spaceNo, adminKey, adminRegTopic, ADMIN_REG_AAD,
+    topics, Mqtt, defaultState, defaultRoom, merge,
     pad2, todayStr, parseDate, daysSince, daysUntil, nextAnniversary, haversineKm,
     tzId, tzOffsetMin, timeInZone, dateInZone, hourInZone, offsetLabel, fmtDateTime, relTime, AVATAR_EMOJI, STATUS, statusOf
   };
