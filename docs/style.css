@@ -324,6 +324,31 @@ label.fld { display: block; font-size: 12px; font-weight: 800; color: var(--sub)
 .polaroid:nth-child(2n)::before { transform: translateX(-50%) rotate(2.5deg); background: repeating-linear-gradient(45deg, rgba(167, 139, 250, .7) 0 6px, rgba(124, 240, 208, .65) 6px 12px); }
 .polaroid .ta-tag { position: absolute; top: 2px; right: 2px; background: linear-gradient(100deg, #4DC0FF, #A78BFA); color: #fff; font-size: 8px; font-weight: 900; padding: 2px 6px; border-radius: 20px; box-shadow: 0 3px 8px rgba(70, 110, 255, .5); }
 
+/* ---------------- 照片树（圣诞树式悬挂摆放） ---------------- */
+.tree-wrap { position: relative; width: 100%; max-width: 430px; margin: 4px auto 2px; aspect-ratio: 640 / 800; }
+.tree-art {
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; user-select: none;
+  filter: drop-shadow(0 16px 30px rgba(70, 110, 255, .4)) saturate(1.12) brightness(1.04);
+  animation: treeSway 7s ease-in-out infinite; transform-origin: 50% 94%;
+}
+@keyframes treeSway { 0%, 100% { transform: rotate(-.7deg); } 50% { transform: rotate(.8deg); } }
+.orn-layer { position: absolute; inset: 0; }
+.orn-node { position: absolute; width: 13.5%; transform: translateX(-50%); cursor: pointer; z-index: 2; }
+.orn-node:hover, .orn-node:active { z-index: 6; }
+/* 缩放用 transform 从吊点整体等比缩放，保证小尺寸下边框/文字也跟着缩，摆放算法算的盒子才和画出来的一致 */
+.orn-scale { transform: scale(var(--s, 1)); transform-origin: 50% 0; }
+.orn-swing { transform-origin: 50% 0; animation: ornSwing 3.6s ease-in-out infinite alternate; }
+@keyframes ornSwing { from { transform: rotate(-2.4deg); } to { transform: rotate(2.4deg); } }
+.orn-string { width: 2px; height: 8px; margin: 0 auto; background: linear-gradient(180deg, rgba(200, 225, 255, .15), rgba(214, 232, 255, .9)); border-radius: 2px; }
+.orn-card {
+  background: linear-gradient(180deg, #FFFFFF, #E9EFFF); border-radius: 7px; padding: 3px 3px 4px;
+  box-shadow: 0 8px 16px rgba(2, 5, 22, .6), 0 0 0 1px rgba(180, 205, 255, .6), 0 0 14px rgba(123, 216, 255, .35);
+}
+.orn-ph { width: 100%; aspect-ratio: 1; border-radius: 4px; overflow: hidden; background: linear-gradient(140deg, #E9EEFF, #DDE6FF); display: grid; place-items: center; font-size: 8px; color: #6A76A8; font-weight: 800; }
+.orn-ph img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.orn-cap { font-size: 8.5px; font-weight: 900; color: #33406E; margin-top: 2px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.2; }
+@media (max-width: 380px) { .orn-cap { font-size: 7px; } }
+
 /* ---------------- 时间轴 & 列表 ---------------- */
 .tl-item { display: flex; gap: 10px; margin-bottom: 12px; position: relative; }
 .tl-item:not(:last-child)::before { content: ""; position: absolute; left: 15px; top: 34px; bottom: -14px; width: 2px; background: linear-gradient(180deg, rgba(123, 216, 255, .55), rgba(167, 139, 250, .2)); }

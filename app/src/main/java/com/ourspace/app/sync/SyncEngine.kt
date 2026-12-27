@@ -214,7 +214,7 @@ class SyncEngine(private val repo: SpaceRepository) {
         blobLoopJob?.cancel()
         blobLoopJob = repo.scope.launch {
             while (isActive) {
-                delay(12_000)
+                delay(4_000)
                 try {
                     kickBlobs()
                 } catch (e: Exception) {
@@ -641,7 +641,7 @@ class SyncEngine(private val repo: SpaceRepository) {
         val now = System.currentTimeMillis()
         for (id in pending) {
             val last = blobSentAt[id] ?: 0L
-            val throttle = if (id.startsWith("vid_")) 45_000L else 15_000L
+            val throttle = if (id.startsWith("vid_")) 45_000L else 5_000L
             if (now - last < throttle) continue
             sendBlobNow(id)
         }
@@ -661,7 +661,7 @@ class SyncEngine(private val repo: SpaceRepository) {
             blobSentAt[blobId] = System.currentTimeMillis()
             val bytes = f.readBytes()
             val isVideo = blobId.startsWith("vid_")
-            val chunkSize = if (isVideo) 120 * 1024 else 48 * 1024
+            val chunkSize = if (isVideo) 120 * 1024 else 96 * 1024
             val total = (bytes.size + chunkSize - 1) / chunkSize
             if (total == 0) return
             if (total > 60000) {
@@ -680,7 +680,7 @@ class SyncEngine(private val repo: SpaceRepository) {
                 val enc = Crypto.encrypt(key, plain, "blob|$blobId|$i")
                 c.publish(Topics.blob(sid, blobId, i), enc, retain = false)
                 repo.setBlobProgress(blobId, (i + 1).toFloat() / total)
-                if (i < total - 1) delay(if (isVideo) 25 else 45)
+                if (i < total - 1) delay(if (isVideo) 25 else 8)
             }
         } finally {
             sendingNow.remove(blobId)

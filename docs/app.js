@@ -764,7 +764,7 @@
   /* ============================================================
    *  照片：压缩 / 上传 / 补齐
    * ============================================================ */
-  var CHUNK = 48 * 1024;
+  var CHUNK = 96 * 1024;
   async function compressImage(file, maxDim, quality) {
     var url = URL.createObjectURL(file);
     try {
@@ -802,7 +802,7 @@
         S.mqtt.publish(C.topics.blob(S.space.spaceId, id, i), enc, false);
         S.blobProgress[id] = (i + 1) / total;
         if (S.tab === 3 && S.view === 'main') scheduleRender();
-        if (i < total - 1) await sleep(45);
+        if (i < total - 1) await sleep(8);
       }
     } finally {
       S.sendingBlob[id] = false;
@@ -816,7 +816,7 @@
     var now = Date.now();
     for (var i = 0; i < S.pendingBlobs.length; i++) {
       var id = S.pendingBlobs[i];
-      if (now - (S.sentAt[id] || 0) < 14000) continue;
+      if (now - (S.sentAt[id] || 0) < 5000) continue;
       S.sentAt[id] = now;
       uploadBlob(id);
     }
@@ -920,7 +920,7 @@
     var ask = function (id) {
       if (!id || S.urlCache[id] || S.assemblies[id] || S.sendingBlob[id]) return;
       if (S.pendingBlobs.indexOf(id) >= 0) return;
-      if (now - (blobReqAt[id] || 0) < 12000) return;
+      if (now - (blobReqAt[id] || 0) < 3500) return;
       blobReqAt[id] = now;
       sendRoom('blobreq', '', id);
     };
@@ -2194,25 +2194,186 @@
       '</div>';
   }
 
+  /* ---------- 照片树：参考圣诞树网站的悬挂摆放算法（六层手绘树 + 挂饰自动找空位、互不遮挡） ---------- */
+  var TREE_W = 640, TREE_H = 800, GOLDEN = 0.6180339887498949;
+  var TREE_TIERS = [
+    { top: 121.6, bottom: 160.2, left: 286.9, right: 368.3 },
+    { top: 186.4, bottom: 232.0, left: 233.1, right: 411.1 },
+    { top: 258.2, bottom: 303.7, left: 193.0, right: 445.6 },
+    { top: 332.7, bottom: 387.9, left: 150.3, right: 484.2 },
+    { top: 429.3, bottom: 492.8, left: 97.8, right: 538.0 },
+    { top: 527.3, bottom: 605.9, left: 52.3, right: 579.4 }
+  ];
+  var TIER_SLOT_COUNTS = [1, 2, 3, 5, 7, 9];
+  function fractN(n) { return n - Math.floor(n); }
+  var HAND_SLOTS = (function () {
+    var slots = [];
+    TREE_TIERS.forEach(function (tier, ti) {
+      var count = TIER_SLOT_COUNTS[ti];
+      for (var i = 0; i < count; i++) {
+        var f;
+        if (count === 1) f = 0.5;
+        else if (count === 2) f = i === 0 ? 0.22 : 0.78;
+        else if (count === 3) f = [0.16, 0.5, 0.84][i];
+        else f = 0.06 + (0.88 * i) / (count - 1);
+        var jx = (((i * 13 + ti * 7) % 5) - 2) * 0.9;
+        var jy = (i * 11 + ti * 5) % 9;
+        slots.push({ x: tier.left + (tier.right - tier.left) * f + jx, y: tier.bottom + jy - 2 });
+      }
+    });
+    return slots;
+  })();
+  function extraSlot(i) {
+    var extra = i - HAND_SLOTS.length;
+    var ti = extra % TREE_TIERS.length;
+    var wave = Math.floor(extra / TREE_TIERS.length);
+    var tier = TREE_TIERS[ti];
+    var fx = fractN(0.5 + (wave + 1) * GOLDEN + ti * 0.173);
+    var margin = 0.045;
+    var x = tier.left + (tier.right - tier.left) * (margin + (1 - margin * 2) * fx);
+    var row = wave % 8;
+    var sub = Math.floor(wave / 8);
+    var jitter = ((i * 37) % 5) - 2;
+    var y = tier.bottom + 9 + row * 5.6 + Math.min(sub, 12) * 1.8 + (jitter + 2) * 0.35;
+    return { x: x, y: y };
+  }
+  function slotOf(index) { return index < HAND_SLOTS.length ? HAND_SLOTS[index] : extraSlot(index); }
+
+  var TREE_MAX_BOTTOM = TREE_H * 0.88;
+  var STRING_INSET = 0.1;
+  var BOX_GAP = 3;
+  // 盒子尺寸按「吊绳 + 卡片（图 + 标题条）」实际像素比例换算到 640 单位坐标
+  var ORN_BOX = { w: TREE_W * 0.135, h: TREE_W * 0.135 * 1.39 };
+  var TREE_CANDIDATES = (function () {
+    var list = [], seen = {};
+    function push(x, y) {
+      var key = Math.round(x * 2) + ':' + Math.round(y * 2);
+      if (seen[key]) return;
+      seen[key] = 1;
+      list.push({ x: x, y: y });
+    }
+    HAND_SLOTS.forEach(function (s) { push(s.x, s.y); });
+    for (var i = HAND_SLOTS.length; i < HAND_SLOTS.length + 110; i++) { var g = extraSlot(i); push(g.x, g.y); }
+    var step = 14;
+    TREE_TIERS.forEach(function (tier) {
+      var left = tier.left + 22, right = tier.right - 22;
+      var yLimit = Math.min(tier.bottom + 120, TREE_MAX_BOTTOM - ORN_BOX.h);
+      for (var y = tier.top + 12; y <= yLimit; y += step) {
+        for (var x = left; x <= right + 0.01; x += step) push(x, y);
+      }
+    });
+    return list;
+  })();
+  var candOrderCache = {}, candOrderCount = 0;
+  function candidateOrder(nx, ny) {
+    var key = Math.round(nx * 2) + ':' + Math.round(ny * 2);
+    if (candOrderCache[key]) return candOrderCache[key];
+    var scored = TREE_CANDIDATES.map(function (c, idx) {
+      return { i: idx, s: Math.abs(c.x - nx) + Math.abs(c.y - ny) * 1.3 };
+    });
+    scored.sort(function (a, b) { return a.s - b.s; });
+    var order = scored.map(function (o) { return o.i; });
+    if (candOrderCount > 240) { candOrderCache = {}; candOrderCount = 0; }
+    candOrderCache[key] = order;
+    candOrderCount++;
+    return order;
+  }
+  function boxOverlap(a, b) { return !(a.x1 + BOX_GAP <= b.x0 || b.x1 + BOX_GAP <= a.x0 || a.y1 + BOX_GAP <= b.y0 || b.y1 + BOX_GAP <= a.y0); }
+  function overlapRatio(a, b, area) {
+    var w = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0);
+    var h = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0);
+    if (w <= 0 || h <= 0) return 0;
+    return (w * h) / area;
+  }
+  function findTreeSpot(nominal, scale, tolerance, placed) {
+    var w = ORN_BOX.w * scale, h = ORN_BOX.h * scale;
+    var area = Math.max(1, w * h * (1 - STRING_INSET));
+    var order = candidateOrder(nominal.x, nominal.y);
+    var fallback = null;
+    for (var k = 0; k < order.length; k++) {
+      var c = TREE_CANDIDATES[order[k]];
+      var box = { x0: c.x - w / 2, x1: c.x + w / 2, y0: c.y + h * STRING_INSET, y1: c.y + h };
+      if (box.x0 < 2 || box.x1 > TREE_W - 2 || box.y1 > TREE_MAX_BOTTOM || box.y0 < 110) continue;
+      var worst = 0, bad = false;
+      for (var i = 0; i < placed.length; i++) {
+        if (!boxOverlap(box, placed[i])) continue;
+        if (tolerance <= 0) { bad = true; break; }
+        worst = Math.max(worst, overlapRatio(box, placed[i], area));
+        if (worst > tolerance) { bad = true; break; }
+      }
+      if (bad) continue;
+      if (worst === 0) return { x: c.x, y: c.y, box: box };
+      if (!fallback) fallback = { x: c.x, y: c.y, box: box };
+    }
+    return fallback;
+  }
+  var TREE_ATTEMPTS = (function () {
+    var arr = [];
+    for (var s = 1; s >= 0.4 - 1e-9; s -= 0.06) arr.push({ scale: Math.round(s * 100) / 100, tol: 0 });
+    return arr.concat([{ scale: 0.5, tol: 0.08 }, { scale: 0.42, tol: 0.14 }, { scale: 0.36, tol: 0.2 }, { scale: 0.32, tol: 0.35 }]);
+  })();
+  function layoutTreeSlots(count) {
+    if (!count) return { scale: 1, spots: [] };
+    for (var a = 0; a < TREE_ATTEMPTS.length; a++) {
+      var at = TREE_ATTEMPTS[a];
+      var placed = [], spots = [], ok = true;
+      for (var i = 0; i < count; i++) {
+        var nom = slotOf(i);
+        var spot = findTreeSpot(nom, at.scale, at.tol, placed);
+        if (!spot) { ok = false; break; }
+        placed.push(spot.box);
+        spots.push({ x: spot.x / TREE_W * 100, y: spot.y / TREE_H * 100 });
+      }
+      if (ok) return { scale: at.scale, spots: spots };
+    }
+    var spots2 = [];
+    for (var j = 0; j < count; j++) {
+      var g = slotOf(j);
+      spots2.push({ x: g.x / TREE_W * 100, y: g.y / TREE_H * 100 });
+    }
+    return { scale: 0.42, spots: spots2 };
+  }
+  var treeLayoutCache = { key: '', value: null };
+  function photoTreeLayout(photos) {
+    var key = photos.length + '|' + photos.map(function (p) { return p.id; }).join(',');
+    if (treeLayoutCache.key === key) return treeLayoutCache.value;
+    var r = layoutTreeSlots(photos.length);
+    treeLayoutCache = { key: key, value: r };
+    return r;
+  }
+
   function memoriesTabHtml() {
     var st = S.state;
-    var photos = (st.photos || []).slice().sort(function (a, b) { return (b.ts || 0) - (a.ts || 0); });
+    var photos = (st.photos || []).slice().sort(function (a, b) { return (a.ts || 0) - (b.ts || 0); });
     var annivs = (st.anniversaries || []).slice().sort(function (a, b) { return String(a.date || '').localeCompare(String(b.date || '')); });
     var h = '<input type="file" id="photoInput" accept="image/*" multiple class="hidden">';
-    h += '<div class="card"><div class="sec">📸 照片墙 <span class="grow"></span><button class="chip tap" data-act="pick-photos">＋ 添加照片</button></div>';
+    h += '<div class="card"><div class="sec">🌲 我们的照片树 <span class="grow"></span><button class="chip tap" data-act="pick-photos">＋ 挂一张照片</button></div>';
     if (photos.length) {
-      h += '<div class="wall">' + photos.map(function (p) {
+      var shown = photos.slice(-40);
+      var lay = photoTreeLayout(shown);
+      var nodes = shown.map(function (p, i) {
+        var spot = lay.spots[i] || { x: 50, y: 40 };
         var u = S.urlCache[p.id];
         var pr = S.blobProgress[p.id];
-        var tip = u ? '' : (pr != null ? '接收中 ' + Math.round(pr * 100) + '%' : '同步中…');
-        return '<div class="polaroid" data-act="photo-open" data-arg="' + esc(p.id) + '">' +
-          '<div class="ph">' + (u ? '<img src="' + u + '" alt="">' : esc(tip)) + '</div>' +
-          '<div class="cap">' + esc(p.title || '我们的瞬间') + '</div>' +
-          '<div class="dt">' + esc(p.takenDate || C.fmtDateTime(p.ts || 0)) + '</div>' +
-          (p.from === S.id.userId ? '<span class="ta-tag">我</span>' : '') + '</div>';
-      }).join('') + '</div>';
+        var tip = u ? '' : (pr != null ? Math.round(pr * 100) + '%' : '…');
+        var delay = ((i * 0.37) % 3.4).toFixed(2);
+        return '<div class="orn-node" data-act="photo-open" data-arg="' + esc(p.id) + '" style="left:' +
+          spot.x.toFixed(2) + '%;top:' + spot.y.toFixed(2) + '%;--s:' + lay.scale + '">' +
+          '<div class="orn-scale"><div class="orn-swing" style="animation-delay:-' + delay + 's">' +
+          '<div class="orn-string"></div>' +
+          '<div class="orn-card">' +
+          '<div class="orn-ph">' + (u ? '<img src="' + u + '" alt="">' : '<span>' + esc(tip) + '</span>') + '</div>' +
+          '<div class="orn-cap">' + esc(p.title || '我们的瞬间') + '</div>' +
+          '</div></div></div></div>';
+      }).join('');
+      h += '<div class="tree-wrap"><img class="tree-art" src="hand-tree.webp" alt="照片树" draggable="false">' +
+        '<div class="orn-layer">' + nodes + '</div></div>' +
+        '<div class="small mt6" style="text-align:center">🌲 已挂 ' + photos.length + ' 张' +
+        (photos.length > shown.length ? '（树上是最近的 ' + shown.length + ' 张，更早的在下面时间轴里）' : '') +
+        ' · 摆放算法会自动找空位，互不遮挡（点照片看大图）</div>';
     } else {
-      h += '<div class="muted">还没有照片。点右上角「＋ 添加照片」，图片会压缩后加密传给 TA，双方照片墙自动同步。</div>';
+      h += '<div class="tree-wrap"><img class="tree-art" src="hand-tree.webp" alt="照片树" draggable="false"></div>' +
+        '<div class="muted" style="text-align:center">照片树还光秃秃的～ 点右上角「＋ 挂一张照片」，照片会压缩后加密传给 TA，两个人的树同步长满 💞</div>';
     }
     h += '</div>';
     h += '<div class="card"><div class="sec">🎂 纪念日 <span class="grow"></span><button class="chip tap" data-act="open-modal" data-arg="anniv">＋ 添加</button></div>';
@@ -2543,7 +2704,12 @@
   document.addEventListener('change', function (e) {
     var id = e.target && e.target.id;
     if (id === 'filmRange') { var sec = +e.target.value; S.seekPreview = null; seekTo(sec * 1000); }
-    else if (id === 'photoInput') { var fl = e.target.files; handlePhotoFiles(fl); e.target.value = ''; }
+    else if (id === 'photoInput') {
+      // 先拷成数组再清空 input，否则 FileList 被清空会导致多选只处理第一张
+      var fl = Array.prototype.slice.call(e.target.files || []);
+      e.target.value = '';
+      handlePhotoFiles(fl);
+    }
     else if (id === 'avatarInput') { var af = e.target.files && e.target.files[0]; handleAvatarFile(af); e.target.value = ''; }
     else if (id === 'localVideo') { var lf = e.target.files && e.target.files[0]; handleLocalVideoFile(lf); e.target.value = ''; }
     else if (id === 'joinCodeInput') { S.joinCodeDraft = C.formatCode(e.target.value); e.target.value = S.joinCodeDraft; }
@@ -2667,12 +2833,26 @@
       kickBlobs();
       requestMissingBlobs();
       ensureBlobUrls();
-    }, 20000);
+    }, 4000);
     setInterval(function () {
       if (!S.space || !S.space.spaceId) return;
       publishPresence(true);
-    }, 14000);
+    }, 12000);
     window.addEventListener('online', function () { if (S.space) reconnect(); });
+    // 切回这个页面时立刻追一下还没收到的图片/头像（后台标签页的定时器会被浏览器降频）
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState !== 'visible') return;
+      if (!S.space || !S.space.spaceId) return;
+      ensureBlobUrls();
+      requestMissingBlobs();
+      kickBlobs();
+      if (S.state) scheduleRender();
+    });
+    window.addEventListener('focus', function () {
+      if (!S.space || !S.space.spaceId) return;
+      requestMissingBlobs();
+      kickBlobs();
+    });
     window.addEventListener('beforeunload', function () {
       try { if (S.mqtt && S.mqtt.connected && globalThis.fetch) { /* 遗嘱消息会由 broker 发布 */ } } catch (e) { }
     });

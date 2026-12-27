@@ -9,9 +9,10 @@
 | 文件 | 作用 |
 | --- | --- |
 | `index.html` | 入口页面 |
-| `style.css` | 粉嫩动漫风样式（影院全屏 / 照片墙 / 弹窗 / 动画） |
+| `style.css` | 深蓝星空主题样式（影院全屏 / 照片树 / 地图 / 弹窗 / 动画） |
 | `core.js` | 协议核心：WebCrypto AES-GCM、ECDH P-256、HKDF、MQTT 3.1.1 over WebSocket、CRDT 合并 |
-| `app.js` | 界面与同步引擎（绑定握手、照片分片、位置、影院同步、弹幕…） |
+| `app.js` | 界面与同步引擎（绑定握手、照片分片、照片树摆放算法、位置地图、影院同步、弹幕…） |
+| `hand-tree.webp` | 照片树的树身插画（照片按算法挂在上面） |
 | `manifest.webmanifest`、`icon-*.png` | PWA（可添加到主屏幕） |
 | `interop-vector.json`、`web-interop-test.js` | JS ↔ Kotlin 互通测试向量与校验脚本（`node docs/web-interop-test.js`） |
 | `e2e-join-test.js` | Node 端模拟「加入方」的互通测试：`node docs/e2e-join-test.js <邀请码>`，配合网页里创建的邀请码可验证 握手 → 绑定 → 加密状态同步 全流程 |
@@ -33,6 +34,5 @@
 
 ## 已知限制（仅限网页版）
 
-- 本地视频「一点开始、对方实时流式同看」只在 App 里有（网页无法把本地文件边播边传）
 - B 站视频在网页里只能以 iframe 嵌入播放，读不到播放器进度，因此无法同步播放/暂停/倍速；b23.tv 短链也需要在 App 里解析
 - iOS Safari 后台会冻结页面，可能收不到实时提醒（可以装 PWA 后从主屏幕打开）

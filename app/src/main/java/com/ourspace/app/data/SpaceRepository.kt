@@ -418,6 +418,12 @@ class SpaceRepository(app: Application) {
         val pidNow = store.partnerId
         val pAv = if (pidNow != null) merged.profiles[pidNow]?.avatar else null
         if (pAv != null && pAv.startsWith("p:")) requestBlobIfMissing(pAv.removePrefix("p:"))
+        // 对方新发的照片：本地还没有就立刻去要（不用等打开「回忆」页才拉）
+        runCatching {
+            merged.photos.filter { it.from != myId && !it.deleted }.takeLast(12).forEach { p ->
+                if (!blobFile(p.id).exists()) requestBlobIfMissing(p.id)
+            }
+        }
     }
 
     fun markMessagesSeen() {
@@ -472,9 +478,15 @@ class SpaceRepository(app: Application) {
         }
     }
 
+    private val blobReqAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
     fun requestBlobIfMissing(blobId: String) {
         scope.launch {
             if (!blobFile(blobId).exists()) {
+                val now = System.currentTimeMillis()
+                val last = blobReqAt[blobId] ?: 0L
+                if (now - last < 3_000L) return@launch
+                blobReqAt[blobId] = now
                 sync.requestBlob(blobId)
             }
         }

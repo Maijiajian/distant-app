@@ -1,4 +1,4 @@
-package com.ourspace.app.ui.screens
+﻿package com.ourspace.app.ui.screens
 
 import android.Manifest
 import android.content.Context
@@ -7,6 +7,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -48,6 +49,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -58,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
+import com.ourspace.app.R
 import com.ourspace.app.core.Crypto
 import com.ourspace.app.core.Dates
 import com.ourspace.app.data.PhotoMeta
@@ -68,6 +71,7 @@ import com.ourspace.app.ui.components.CuteDatePickerDialog
 import com.ourspace.app.ui.components.CuteDialog
 import com.ourspace.app.ui.components.CuteTextField
 import com.ourspace.app.ui.components.GlassCard
+import com.ourspace.app.ui.components.PhotoTree
 import com.ourspace.app.ui.components.PillTag
 import com.ourspace.app.ui.components.SectionTitle
 import com.ourspace.app.ui.theme.LocalCute
@@ -145,7 +149,7 @@ fun MemoriesScreen(repo: SpaceRepository, initialTab: Int = 0, onOpenChat: () ->
 
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(c.card.copy(alpha = 0.8f)).padding(4.dp)) {
-                listOf("📸 照片墙", "🕰️ 时间轴", "🎀 纪念日").forEachIndexed { i, label ->
+                listOf("🌲 照片树", "🕰️ 时间轴", "🎀 纪念日").forEachIndexed { i, label ->
                     val sel = tab == i
                     Box(
                         Modifier.weight(1f).clip(RoundedCornerShape(50))
@@ -205,99 +209,32 @@ private fun PhotoWallContent(
     val state by repo.state.collectAsState()
     val photos = state.photos.sortedBy { it.ts }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        CuteButton("添加照片", onAdd, icon = "🖼️", small = true, modifier = Modifier.weight(1f))
+
+        CuteButton("挂一张照片", onAdd, icon = "🖼️", small = true, modifier = Modifier.weight(1f))
         CuteButton("拍一张", onCamera, icon = "📷", gradient = false, small = true, modifier = Modifier.weight(1f))
     }
     Spacer(Modifier.height(10.dp))
     if (photos.isEmpty()) {
         GlassCard(Modifier.fillMaxWidth(), padding = 18.dp) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                Text("🧸", fontSize = 36.sp)
-                Text("照片墙还是空的", color = c.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.padding(top = 4.dp))
-                Text("上传第一张属于你们的拍立得吧～\n长按照片还能拖动、缩放、旋转，自由排版成手账风 ✨", color = c.sub, fontSize = 12.sp, textAlign = TextAlign.Center, lineHeight = 18.sp)
+                Image(
+                    painter = painterResource(R.drawable.hand_tree),
+                    contentDescription = "照片树",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxWidth(0.62f).aspectRatio(640f / 800f)
+                )
+                Text("照片树还光秃秃的", color = c.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.padding(top = 4.dp))
+                Text("挂上第一张属于你们的合影吧～\n照片会自动找位置挂到树上，越多越热闹 🌲✨", color = c.sub, fontSize = 12.sp, textAlign = TextAlign.Center, lineHeight = 18.sp)
             }
         }
     } else {
-        Text("长按照片：自由拖动 / 双指缩放旋转 · 点一下：查看详情", color = c.sub, fontSize = 11.sp, modifier = Modifier.padding(bottom = 8.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            photos.chunked(2).forEachIndexed { rowIdx, row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    row.forEachIndexed { idx, p ->
-                        val staggered = (rowIdx + idx) % 2 == 1
-                        PolaroidCard(
-                            repo = repo, meta = p,
-                            isCover = state.meta.coverPhotoId == p.id,
-                            modifier = Modifier.weight(1f).padding(top = if (staggered) 14.dp else 0.dp),
-                            onClick = { onDetail(p.id) },
-                            onLongClick = { onEdit(p.id) }
-                        )
-                    }
-                    if (row.size == 1) Spacer(Modifier.weight(1f))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PolaroidCard(
-    repo: SpaceRepository, meta: PhotoMeta, isCover: Boolean,
-    modifier: Modifier = Modifier, onClick: () -> Unit, onLongClick: () -> Unit
-) {
-    val c = LocalCute.current
-    val density = LocalDensity.current
-    Box(modifier.graphicsLayer {
-        rotationZ = meta.rot
-        scaleX = meta.scale
-        scaleY = meta.scale
-        translationX = with(density) { meta.x.dp.toPx() }
-        translationY = with(density) { meta.y.dp.toPx() }
-        shadowElevation = 14f
-        shape = RoundedCornerShape(6.dp)
-        clip = false
-    }) {
-        // 拍立得相框
-        Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
-                .background(Color(0xFFFFFDF8))
-                .pointerInput(meta.id) {
-                    detectTapGestures(onTap = { onClick() }, onLongPress = { onLongClick() })
-                }
-                .padding(8.dp)
-        ) {
-            Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(3.dp)).background(Color(0xFFEFE9F5))) {
-                BlobImage(repo, meta.id, Modifier.fillMaxSize())
-            }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                meta.title.ifEmpty { meta.desc.ifEmpty { "我们的回忆" } },
-                color = Color(0xFF5B4A66), fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    meta.takenDate.ifEmpty { Dates.dateOnly(meta.ts) },
-                    color = Color(0xFFA796B3), fontSize = 10.sp, fontStyle = FontStyle.Italic, fontFamily = FontFamily.Cursive,
-                    modifier = Modifier.weight(1f)
-                )
-                if (isCover) Text("💗封面", fontSize = 9.sp, color = Color(0xFFFF6E9C))
-            }
-        }
-        // 胶带装饰
-        Box(
-            Modifier.align(Alignment.TopCenter).padding(top = 0.dp)
-                .width(54.dp).height(16.dp).graphicsLayer { rotationZ = -3f }
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(c.primary.copy(alpha = 0.55f), c.accent.copy(alpha = 0.5f), c.primary.copy(alpha = 0.55f))
-                    )
-                )
+        PhotoTree(repo = repo, photos = photos, onDetail = onDetail, onEdit = onEdit)
+        val extra = if (photos.size > 40) "（树上是最近的 40 张，更早的在时间轴里）" else ""
+        Text(
+            "🌲 已挂 ${photos.size} 张$extra · 点一下看详情，长按可以改标题 / 设封面",
+            color = c.sub, fontSize = 11.sp, textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
         )
-        if (meta.from != repo.myId) {
-            Box(
-                Modifier.align(Alignment.TopEnd).padding(4.dp).clip(CircleShape).background(Color(0xFFFF8FB1)),
-                contentAlignment = Alignment.Center
-            ) { Text("TA", color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)) }
-        }
     }
 }
 
