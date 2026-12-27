@@ -5,6 +5,8 @@
 (function () {
   'use strict';
   var C = globalThis.OSCore;
+  // 网页版版本号：和 Android 包版本同步递增，用来确认自己打开的是不是最新版
+  var APP_VER = '1.3.11';
   var $app = document.getElementById('app');
   var $toasts = document.getElementById('toasts');
   var $hearts = document.getElementById('hearts');
@@ -2595,13 +2597,17 @@
     h += '<div class="card"><div class="sec">🧰 更多</div>' +
       '<div class="list-row" data-act="open-modal" data-arg="status"><span class="ic">💭</span><div class="grow">' +
       '<div style="font-weight:700;font-size:13px">我的状态</div><div class="small">让 TA 知道你正在做什么</div></div><span class="small">›</span></div>' +
+      '<div class="list-row" data-act="refresh"><span class="ic">🔄</span><div class="grow">' +
+      '<div style="font-weight:700;font-size:13px">同步一下</div><div class="small">重连并立刻重新同步一次（不等自动刷新）</div></div><span class="small">›</span></div>' +
+      '<div class="list-row" data-act="hard-refresh"><span class="ic">🆕</span><div class="grow">' +
+      '<div style="font-weight:700;font-size:13px">刷新页面（拉最新版本）</div><div class="small">重新加载网页，清掉旧缓存、拿到最新功能和数据</div></div><span class="small">›</span></div>' +
       '<div class="list-row" data-act="export-data"><span class="ic">📦</span><div class="grow">' +
       '<div style="font-weight:700;font-size:13px">导出数据</div><div class="small">把空间内容存成 JSON 文件备份</div></div><span class="small">›</span></div>' +
       (pid ? '<div class="list-row" data-act="open-modal" data-arg="unbind"><span class="ic">💔</span><div class="grow">' +
         '<div style="font-weight:700;font-size:13px">解除绑定</div><div class="small">清空本机数据并离开这个空间（想换到 TA 的空间：先解除绑定再用 TA 的邀请码加入）</div></div><span class="small">›</span></div>' : '') +
       '</div>';
     h += '<div class="card"><div class="sec">📱 关于网页版</div><div class="small">' +
-      'OurSpace 网页版（PWA）· 与 Android App 数据互通<br>' +
+      'OurSpace 网页版 <b>v' + APP_VER + '</b>（PWA）· 与 Android App 数据互通<br>' +
       '· 全部内容在本地端到端加密，服务器只中转密文<br>' +
       '· 网页版支持：直链视频同步播放 · 本地视频边播边传一起看 · 足迹高德地图 · 照片墙 · 位置/天气 · 纪念日<br>' +
       '· 网页版暂不支持：B 站视频同步控制（可嵌入播放，App 支持同步）<br>' +
