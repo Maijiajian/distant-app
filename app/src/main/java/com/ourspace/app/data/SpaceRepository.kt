@@ -977,13 +977,40 @@ class SpaceRepository(app: Application) {
         }
     }
 
-    fun addFilmRecord(title: String, url: String, durationSec: Long) {
+    fun addFilmRecord(title: String, url: String, durationSec: Long): String {
         val now = System.currentTimeMillis()
+        val id = Crypto.genId()
         updateState { s ->
             s.copy(filmHistory = (s.filmHistory + FilmRecord(
-                id = Crypto.genId(), title = title, url = url, date = todayString(),
+                id = id, title = title, url = url, date = todayString(),
                 durationSec = durationSec, from = myId, ts = now, updatedAt = now
             )).takeLast(Merge.MAX_FILMS))
+        }
+        return id
+    }
+
+    /** 观影纪念卡里用的「视频画面」截图：跟着观影记录 id 存在本地（不上传，只用于生成纪念卡） */
+    private val filmFramesDir = File(spaceDir, "filmframes").apply { mkdirs() }
+
+    fun filmFrameFile(recordId: String): File = File(filmFramesDir, "$recordId.jpg")
+
+    fun saveFilmFrame(recordId: String, bmp: android.graphics.Bitmap): Boolean {
+        if (recordId.isEmpty()) return false
+        return try {
+            filmFramesDir.mkdirs()
+            filmFrameFile(recordId).outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, it) }
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    fun filmFrame(recordId: String): android.graphics.Bitmap? {
+        return try {
+            val f = filmFrameFile(recordId)
+            if (f.exists() && f.length() > 0) android.graphics.BitmapFactory.decodeFile(f.absolutePath) else null
+        } catch (e: Exception) {
+            null
         }
     }
 
@@ -1140,6 +1167,7 @@ class SpaceRepository(app: Application) {
         if (store.spaceId != null && store.spaceId != bind.spaceId) {
             blobsDir.listFiles()?.forEach { it.delete() }
             videosDir.listFiles()?.forEach { it.delete() }
+            filmFramesDir.listFiles()?.forEach { it.delete() }
             clearStreams(null)
             pendingBlobsFlow.value = emptySet()
             store.pendingBlobs = emptySet()
@@ -1222,6 +1250,7 @@ class SpaceRepository(app: Application) {
         stateFile.delete()
         blobsDir.listFiles()?.forEach { it.delete() }
         videosDir.listFiles()?.forEach { it.delete() }
+        filmFramesDir.listFiles()?.forEach { it.delete() }
         clearStreams(null)
         blobProgress.value = emptyMap()
         pendingBlobsFlow.value = emptySet()

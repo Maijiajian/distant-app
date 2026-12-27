@@ -1,5 +1,10 @@
 ﻿package com.ourspace.app.ui.screens
 
+import android.graphics.Rect
+import android.media.MediaMetadataRetriever
+import android.graphics.Path
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -351,8 +356,26 @@ fun CinemaScreen(repo: SpaceRepository, onEnterRoom: () -> Unit) {
                             r.notes[repo.partnerIdFlow.value]?.takeIf { it.isNotEmpty() }?.let { Text("TA 的留言：$it", color = c.sub, fontSize = 11.sp) }
                             Spacer(Modifier.height(6.dp))
                             CuteButton("生成观影纪念卡 💌", {
-                                val bmp = renderFilmCard(repo, r)
-                                shareBitmap(ctx, bmp, "film_card_${r.id}.png")
+                                val rec = r
+                                val hasFrame = repo.filmFrame(rec.id) != null
+                                if (hasFrame || rec.url.isBlank()) {
+                                    shareBitmap(ctx, renderFilmCard(repo, rec), "film_card_${rec.id}.png")
+                                } else {
+                                    // 老记录还没有画面：按链接补抓一帧再出卡（抓不到就退回 🎬 占位）
+                                    repo.scope.launch {
+                                        val bmp = withContext(Dispatchers.IO) {
+                                            grabVideoFrame(ctx, runCatching { Uri.parse(rec.url) }.getOrNull(), 5000)
+                                        }
+                                        if (bmp != null) repo.saveFilmFrame(rec.id, bmp)
+                                        withContext(Dispatchers.Main) {
+                                            try {
+                                                shareBitmap(ctx, renderFilmCard(repo, rec), "film_card_${rec.id}.png")
+                                            } catch (e: Exception) {
+                                                com.ourspace.app.ui.components.mainToast(ctx, "生成失败：${e.message}")
+                                            }
+                                        }
+                                    }
+                                }
                             }, gradient = false, small = true)
                         }
                     }
@@ -385,6 +408,26 @@ fun CinemaScreen(repo: SpaceRepository, onEnterRoom: () -> Unit) {
     }
 }
 
+/** 从正在看的视频里抓一帧，给观影纪念卡当封面（本地文件 / mp4 直链可行；抓不到返回 null） */
+fun grabVideoFrame(ctx: Context, uri: Uri?, posMs: Long): Bitmap? {
+    if (uri == null) return null
+    val r = MediaMetadataRetriever()
+    return try {
+        when (uri.scheme) {
+            "content", "file", "android.resource" -> r.setDataSource(ctx, uri)
+            else -> r.setDataSource(uri.toString(), emptyMap())
+        }
+        val us = posMs.coerceAtLeast(1500L) * 1000
+        r.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            ?: r.getFrameAtTime(3_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            ?: r.frameAtTime
+    } catch (e: Exception) {
+        null
+    } finally {
+        try { r.release() } catch (_: Exception) { }
+    }
+}
+
 fun renderFilmCard(repo: SpaceRepository, r: FilmRecord): Bitmap {
     val w = 900
     val h = 1200
@@ -396,15 +439,40 @@ fun renderFilmCard(repo: SpaceRepository, r: FilmRecord): Bitmap {
     p.shader = null
     p.color = 0xFFFFFFFF.toInt()
     canvas.drawRoundRect(RectF(60f, 120f, w - 60f, h - 120f), 64f, 64f, p)
+    // 视频画面（有截图就铺满这块圆角区域，没有就退回 🎬 占位）
+    val frameRect = RectF(120f, 190f, w - 120f, 560f)
     p.color = 0xFFFF8FB1.toInt()
-    canvas.drawRoundRect(RectF(120f, 220f, w - 120f, 520f), 40f, 40f, p)
-    p.color = 0xFFFFFFFF.toInt()
-    p.textSize = 110f
-    p.textAlign = Paint.Align.CENTER
-    canvas.drawText("🎬", w / 2f, 400f, p)
+    canvas.drawRoundRect(frameRect, 40f, 40f, p)
+    val frame = repo.filmFrame(r.id)
+    if (frame != null) {
+        val save = canvas.save()
+        val clip = Path().apply { addRoundRect(frameRect, 40f, 40f, Path.Direction.CW) }
+        canvas.clipPath(clip)
+        val iw = frame.width.toFloat().coerceAtLeast(1f)
+        val ih = frame.height.toFloat().coerceAtLeast(1f)
+        val sc = maxOf(frameRect.width() / iw, frameRect.height() / ih)
+        val dw = iw * sc
+        val dh = ih * sc
+        val left = frameRect.centerX() - dw / 2f
+        val top = frameRect.centerY() - dh / 2f
+        canvas.drawBitmap(frame, Rect(0, 0, frame.width, frame.height), RectF(left, top, left + dw, top + dh), Paint(Paint.FILTER_BITMAP_FLAG))
+        canvas.restoreToCount(save)
+        // 白色小边框，像贴在纪念卡上的剧照
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = 8f
+        p.color = 0xFFFFFFFF.toInt()
+        canvas.drawRoundRect(frameRect, 40f, 40f, p)
+        p.style = Paint.Style.FILL
+    } else {
+        p.color = 0xFFFFFFFF.toInt()
+        p.textSize = 110f
+        p.textAlign = Paint.Align.CENTER
+        canvas.drawText("🎬", w / 2f, 410f, p)
+    }
     p.color = 0xFF4E3B5C.toInt()
     p.typeface = Typeface.DEFAULT_BOLD
     p.textSize = 64f
+    p.textAlign = Paint.Align.CENTER
     val title = if (r.title.length > 14) r.title.take(14) + "…" else r.title
     canvas.drawText(title, w / 2f, 650f, p)
     p.typeface = Typeface.DEFAULT
@@ -511,8 +579,20 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
     var biliLoading by remember { mutableStateOf(false) }
     var biliError by remember { mutableStateOf("") }
     var biliQuality by remember { mutableStateOf("") }
+    var biliPlayUrl by remember { mutableStateOf("") }
     var biliRetry by remember { mutableStateOf(0) }
     var streamRetry by remember { mutableStateOf(0) }
+    // 观影纪念卡的封面画面：播放过程中顺手抓一帧留着
+    var capturedFrame by remember { mutableStateOf<Bitmap?>(null) }
+    val captureUri: Uri? = when {
+        room.kind == "bili" -> if (biliPlayUrl.isNotEmpty()) Uri.parse(biliPlayUrl) else null
+        room.kind == "local" -> when {
+            room.videoId.startsWith(LiveConst.PREFIX) -> if (room.videoOwner == myId && room.url.isNotEmpty()) Uri.parse(room.url) else null
+            localPickedUri.isNotEmpty() -> Uri.parse(localPickedUri)
+            else -> null
+        }
+        else -> if (room.url.isNotEmpty()) Uri.parse(room.url) else null
+    }
 
     val localPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -580,6 +660,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                     is Bili.Result.Ok -> {
                         biliLoading = false
                         biliQuality = r.info.quality
+                        biliPlayUrl = r.info.playUrl
                         loadedKey = key
                         try {
                             if (r.info.mpdXml.isNotEmpty()) {
@@ -640,6 +721,19 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                     } catch (e: Exception) {
                     }
                 }
+            }
+        }
+    }
+
+    // 播放过程中每隔几秒抓一帧画面，等结束观影时拿去当纪念卡封面
+    LaunchedEffect(room.active, captureUri, loadedKey) {
+        if (!room.active || captureUri == null) return@LaunchedEffect
+        while (true) {
+            delay(5000)
+            val at = posMs
+            if (at > 1200) {
+                val bmp = withContext(Dispatchers.IO) { grabVideoFrame(ctx, captureUri, at) }
+                if (bmp != null) capturedFrame = bmp
             }
         }
     }
@@ -739,7 +833,18 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
 
     fun exitRoom(saveRecord: Boolean) {
         if (saveRecord) {
-            repo.addFilmRecord(room.title.ifBlank { "我们的电影" }, room.url, (durMs / 1000).coerceAtLeast(0))
+            val recId = repo.addFilmRecord(room.title.ifBlank { "我们的电影" }, room.url, (durMs / 1000).coerceAtLeast(0))
+            // 纪念卡要带上刚看的画面：优先用播放过程中抓的那一帧，没有就现场再抓一帧
+            val src = captureUri
+            val at = posMs
+            val fallback = capturedFrame
+            repo.scope.launch {
+                try {
+                    val bmp = fallback ?: withContext(Dispatchers.IO) { grabVideoFrame(ctx, src, at) }
+                    if (bmp != null) repo.saveFilmFrame(recId, bmp)
+                } catch (e: Exception) {
+                }
+            }
             showRateDialog = true
         }
         repo.filmOp { it.copy(active = false, playing = false, ended = true) }
