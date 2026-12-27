@@ -1380,15 +1380,17 @@
     if (d) d.scrollTop = d.scrollHeight;
   }
   function sendDanmaku() {
-    var text = (val('filmChatInput') || S.filmDraft || '').trim();
+    var text = (val('filmChatInput') || val('filmChatInputFs') || S.filmDraft || '').trim();
     if (!text) return;
     S.filmDraft = '';
     sendRoom('danmaku', text);
     S.danmaku.push({ from: S.id.userId, name: nickOf(S.id.userId), text: text, ts: Date.now() });
     S.danmaku = S.danmaku.slice(-40);
     renderDanmaku();
-    var inp = $('filmChatInput');
+    var inp = $('filmChatInput') || $('filmChatInputFs');
     if (inp) inp.value = '';
+    var chat = $('danChat');
+    if (chat) chat.scrollTop = chat.scrollHeight;
   }
   function exportData() {
     try {
@@ -1683,13 +1685,61 @@
     var h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
     return (h ? h + ':' : '') + C.pad2(m) + ':' + C.pad2(s);
   }
-  function renderDanmaku() {
+  /* 飞行弹幕：每条弹幕自己占一条随机泳道，从右往左飘过视频画面。
+     记在 DM_FLIGHTS 里，整页重绘（render）之后还能按原来的进度接着飘，不会闪回起点。 */
+  var DM_FLIGHTS = {};
+  var DM_LIFE = 9000;
+  function dmFlightOf(d, now) {
+    var key = String(d.ts) + '|' + (d.from || '') + '|' + (d.text || '');
+    if (!DM_FLIGHTS[key]) {
+      DM_FLIGHTS[key] = {
+        key: key,
+        text: (d.from === S.id.userId ? '' : (d.name ? d.name + '：' : '')) + (d.text || ''),
+        top: 5 + Math.random() * 66,
+        startedAt: now,
+        dur: 6800 + Math.random() * 2600,
+        hue: [0, 190, 280, 330, 45][Math.floor(Math.random() * 5)]
+      };
+    }
+    return DM_FLIGHTS[key];
+  }
+  function renderDmLayer() {
+    var now = Date.now();
+    Object.keys(DM_FLIGHTS).forEach(function (k) {
+      if (now - DM_FLIGHTS[k].startedAt > DM_FLIGHTS[k].dur + 600) delete DM_FLIGHTS[k];
+    });
     var layer = $('danmakuLayer');
     if (!layer) return;
+    var have = {};
+    Array.prototype.slice.call(layer.children).forEach(function (el) { have[el.getAttribute('data-k')] = el; });
+    S.danmaku.forEach(function (d) { if (now - d.ts < DM_LIFE) dmFlightOf(d, d.ts || now); });
+    Object.keys(DM_FLIGHTS).forEach(function (k) {
+      var f = DM_FLIGHTS[k];
+      var age = now - f.startedAt;
+      if (age > f.dur) {
+        if (have[k]) have[k].remove();
+        return;
+      }
+      if (have[k]) return;
+      var el = document.createElement('span');
+      el.className = 'dm-fly';
+      el.setAttribute('data-k', k);
+      el.textContent = f.text;
+      el.style.top = f.top.toFixed(1) + '%';
+      el.style.animationDuration = Math.round(f.dur) + 'ms';
+      el.style.setProperty('--dur', Math.round(f.dur) + 'ms');
+      el.style.animationDelay = '-' + Math.max(0, Math.round(age)) + 'ms';
+      if (f.hue) {
+        el.style.borderColor = 'hsla(' + f.hue + ',95%,78%,.55)';
+        el.style.boxShadow = '0 0 12px hsla(' + f.hue + ',95%,70%,.35)';
+      }
+      layer.appendChild(el);
+    });
+  }
+  function renderDanmaku() {
     var now = Date.now();
     S.danmaku = S.danmaku.filter(function (d) { return now - d.ts < 25000; });
-    var live = S.danmaku.filter(function (d) { return now - d.ts < 6000; }).slice(-4);
-    layer.innerHTML = live.map(function (d) { return '<span>' + esc((d.from === S.id.userId ? '' : d.name + '：') + d.text) + '</span>'; }).join('');
+    renderDmLayer();
     var chat = $('danChat');
     if (chat) {
       chat.innerHTML = danChatHtml();
@@ -2202,6 +2252,7 @@
       '<button class="round-btn" data-act="film-leave">🔙</button>' +
       '<div class="grow"><div class="title" style="font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(r.title || '一起看') + '</div>' +
       '<div class="sub" id="filmStatus">' + esc(filmStatusText()) + '</div></div>' +
+      '<button class="round-btn" data-act="hard-refresh" title="刷新页面">🔄</button>' +
       '<button class="round-btn" data-act="film-full">⛶</button></div>' +
       '<div class="video-box"><div id="videoSlot" style="position:absolute;inset:0"></div>' +
       '<div class="danmaku" id="danmakuLayer"></div>' +
@@ -2209,6 +2260,12 @@
       '<div class="video-overlay hidden" id="bufOverlay" style="background:rgba(26,20,40,.5)">⏳ ' + esc(name) + ' 正在缓冲…</div>' +
       (r.kind === 'local' && r.videoOwner !== S.id.userId && !S.vidUrls[r.videoId] ? '<div class="video-overlay" id="vidStatus">📡 正在实时接收本地视频 ' + Math.round((S.blobProgress[r.videoId] || 0) * 100) + '%…<br>收完会自动接到同一进度播放</div>' : '') +
       '</div>' +
+      '<div class="dm-bar mt10"><input id="filmChatInput" placeholder="写句话，飘成弹幕上屏…" value="' + esc(S.filmDraft || '') + '" maxlength="40">' +
+      '<button class="btn sm" data-act="send-danmaku">发弹幕</button></div>' +
+      '<div class="row wrap mt6" style="justify-content:center">' +
+      ['哈哈哈哈', '太好看了', '注意这里', '泪目了', '好甜💗', '磕到了'].map(function (q) {
+        return '<span class="chip tap" data-act="quick-danmaku" data-arg="' + esc(q) + '">' + esc(q) + '</span>';
+      }).join('') + '</div>' +
       '<div class="card tight mt10"><div class="row">' +
       '<button class="round-btn" data-act="film-play" id="filmPlayBtn">' + (r.playing ? '⏸️' : '▶️') + '</button>' +
       '<button class="round-btn" data-act="film-back">⏪</button>' +
@@ -2220,12 +2277,11 @@
       (r.kind === 'bili' ? '<div class="small mt10">💡 网页里的 B 站播放器只能你手动点播放；想要「一点开始、对方实时同步」，请用 Android App 🎬</div>' : '') +
       (r.kind === 'local' ? '<div class="small mt10" id="vidSendStatus">' + (r.videoOwner === S.id.userId ? '📤 正在边播边加密传给 TA…' : (S.vidUrls[r.videoId] ? '✅ 本地视频已接收，进度与 TA 同步中' : '📡 正在实时接收 TA 的本地视频…')) + '</div>' : '') +
       '</div>' +
-      '<div class="card"><div class="sec">💬 一起吐槽（弹幕）</div>' +
-      '<div class="chat-wrap" id="danChat" style="max-height:180px;overflow-y:auto">' + danChatHtml() + '</div>' +
-      '<div class="row mt10"><input id="filmChatInput" placeholder="说点什么…" value="' + esc(S.filmDraft || '') + '">' +
-      '<button class="btn sm" data-act="send-danmaku">发送</button></div></div>' +
+      '<div class="card"><div class="sec">💬 一起吐槽（弹幕）<span class="grow"></span><button class="chip tap" data-act="refresh">🔄 同步一下</button></div>' +
+      '<div class="chat-wrap" id="danChat" style="max-height:180px;overflow-y:auto">' + danChatHtml() + '</div></div>' +
       '<div class="row wrap mt10" style="justify-content:center">' +
       '<button class="btn sm ghost" data-act="poke">💗 想你</button>' +
+      '<button class="btn sm ghost" data-act="hard-refresh">🔄 刷新页面</button>' +
       '<button class="btn sm ghost" data-act="film-leave">结束观影</button></div>';
   }
   function cinemaFullHtml() {
@@ -2247,7 +2303,10 @@
       '<button class="round-btn" data-act="film-fwd">⏩</button>' +
       '<div class="small grow" id="filmTime" style="color:#fff">0:00 / ' + fmtTime(S.durSec || 0) + '</div>' +
       '<button class="chip acc tap" data-act="film-speed" id="filmSpeedBtn">' + (r.speed || 1) + 'x</button>' +
-      '</div></div></div>' +
+      '</div>' +
+      '<div class="dm-bar mt10"><input id="filmChatInputFs" placeholder="写句话，飘成弹幕上屏…" value="' + esc(S.filmDraft || '') + '" maxlength="40">' +
+      '<button class="btn sm" data-act="send-danmaku">发弹幕</button></div>' +
+      '</div></div>' +
       '<div class="small" id="filmStatus" style="display:none"></div>' +
       '<div class="small" id="bufOverlay" style="display:none"></div>' +
       '</div>';
@@ -2717,7 +2776,23 @@
       case 'add-place': addPlaceKind(); break;
       case 'save-place': savePlace(); break;
       case 'del-place': delPlace(arg); break;
-      case 'refresh': reconnect(); S.focusId = ''; toast(S.conn ? '已重新连接' : '正在重新连接网络…', 1600); break;
+      case 'refresh':
+        // 手动同步一下：重连 + 立刻重发状态 + 追回缺失的照片/头像/视频分片
+        reconnect(); S.focusId = '';
+        setTimeout(function () { publishState(); publishPresence(true); requestMissingBlobs(); kickBlobs(); if (S.state) scheduleRender(); }, 900);
+        toast('🔄 正在重新同步…', 1800);
+        break;
+      case 'hard-refresh': toast('🔄 正在刷新页面…', 800); setTimeout(function () { location.reload(); }, 200); break;
+      case 'quick-danmaku': {
+        var q = String(arg || '').trim();
+        if (!q) break;
+        S.filmDraft = '';
+        sendRoom('danmaku', q);
+        S.danmaku.push({ from: S.id.userId, name: nickOf(S.id.userId), text: q, ts: Date.now() });
+        S.danmaku = S.danmaku.slice(-40);
+        renderDanmaku();
+        break;
+      }
       case 'film-start-url': filmStartUrl(); break;
       case 'pick-local-video': { var lv = $('localVideo'); if (lv) lv.click(); break; }
       case 'map-in': S.mapZoom = Math.min(17, (S.mapZoom || defaultMapZoom()) + 1); render(); break;
@@ -2761,7 +2836,7 @@
   document.addEventListener('input', function (e) {
     var id = e.target && e.target.id;
     if (id === 'chatInput') S.chatDraft = e.target.value;
-    else if (id === 'filmChatInput') S.filmDraft = e.target.value;
+    else if (id === 'filmChatInput' || id === 'filmChatInputFs') S.filmDraft = e.target.value;
     else if (id === 'joinCodeInput') S.joinCodeDraft = e.target.value;
     else if (id === 'filmRange') {
       S.seekPreview = +e.target.value;
@@ -2786,7 +2861,7 @@
     if (e.key !== 'Enter') return;
     var id = e.target && e.target.id;
     if (id === 'chatInput') { e.preventDefault(); sendChat(); S.focusId = 'chatInput'; }
-    else if (id === 'filmChatInput') { e.preventDefault(); sendDanmaku(); }
+    else if (id === 'filmChatInput' || id === 'filmChatInputFs') { e.preventDefault(); sendDanmaku(); }
     else if (id === 'joinCodeInput') { e.preventDefault(); startJoin(); }
   });
 
@@ -2876,6 +2951,7 @@
       }
     }
     if (S.danmaku.length && Date.now() - (S.danmaku[S.danmaku.length - 1].ts || 0) > 25000) S.danmaku = [];
+    if (S.view === 'main' && S.tab === 2 && S.state && S.state.filmRoom && S.state.filmRoom.active) renderDmLayer();
   }
 
   /* ============================================================

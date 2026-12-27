@@ -114,6 +114,15 @@ class SpaceRepository(app: Application) {
         touchUi()
     }
 
+    /** 手动刷新：重连同步通道 + 立刻重发状态/在线状态 + 追回缺失的照片与头像（避免「同步不及时」） */
+    fun refreshSync(silent: Boolean = false) {
+        scope.launch {
+            if (::sync.isInitialized) sync.configure()
+            touchUi()
+            if (!silent) toasts.tryEmit("🔄 已重新同步")
+        }
+    }
+
     fun setBlobProgress(id: String, p: Float) {
         val cur = blobProgress.value.toMutableMap()
         cur[id] = p.coerceIn(0f, 1f)

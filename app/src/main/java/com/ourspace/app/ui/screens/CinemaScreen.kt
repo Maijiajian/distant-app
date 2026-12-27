@@ -1,5 +1,12 @@
-package com.ourspace.app.ui.screens
+﻿package com.ourspace.app.ui.screens
 
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.key
 import android.Manifest
 import android.app.Activity
 import android.content.ClipboardManager
@@ -863,6 +870,34 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
         }
     }
 
+    // 飞行弹幕：从右往左飘过画面（每条随机一条泳道），和网页版一致
+    @Composable
+    fun DanmakuFly() {
+        BoxWithConstraints(Modifier.fillMaxSize().padding(top = 10.dp)) {
+            val w = constraints.maxWidth.toFloat()
+            danmakuList.forEachIndexed { idx, item ->
+                val text = item.first
+                val ts = item.second
+                key(ts, text) {
+                    val anim = remember { Animatable(0f) }
+                    LaunchedEffect(ts) {
+                        anim.snapTo(0f)
+                        anim.animateTo(1f, tween(durationMillis = 7000 + (idx % 3) * 400, easing = LinearEasing))
+                    }
+                    val lane = idx % 5
+                    Text(
+                        text, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                        modifier = Modifier
+                            .offset(y = (lane * 22).dp)
+                            .graphicsLayer { translationX = w - anim.value * (w + 700f) }
+                            .clip(RoundedCornerShape(50)).background(Color(0x55000000))
+                            .padding(horizontal = 10.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+    }
+
     if (fullscreen) {
         var controlsVisible by remember { mutableStateOf(true) }
         var controlsTick by remember { mutableStateOf(0) }
@@ -890,12 +925,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
             OverlayContent()
             HeartsOverlay(trigger = pokeTrigger, modifier = Modifier.fillMaxSize())
             if (showDanmaku) {
-                Column(Modifier.fillMaxWidth().padding(top = 20.dp, start = 20.dp)) {
-                    danmakuList.forEach { (text, _) ->
-                        Text(text, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(vertical = 2.dp).clip(RoundedCornerShape(8.dp)).background(Color(0x55000000)).padding(horizontal = 8.dp, vertical = 2.dp))
-                    }
-                }
+                DanmakuFly()
             }
             if (showPoke) {
                 Text("💗 TA 想你了", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold,
@@ -1019,12 +1049,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                         modifier = Modifier.align(Alignment.Center).clip(RoundedCornerShape(50)).background(Color(0x99000000)).padding(horizontal = 12.dp, vertical = 6.dp))
                 }
                 if (showDanmaku) {
-                    Column(Modifier.align(Alignment.TopStart).padding(top = 8.dp, start = 8.dp)) {
-                        danmakuList.forEach { (text, _) ->
-                            Text(text, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1,
-                                modifier = Modifier.padding(vertical = 1.dp).clip(RoundedCornerShape(8.dp)).background(Color(0x66000000)).padding(horizontal = 6.dp, vertical = 1.dp))
-                        }
-                    }
+                    DanmakuFly()
                 }
                 if (showPoke) {
                     Text("💗 TA 想你了", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold,
@@ -1084,6 +1109,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                     Box(Modifier.clip(RoundedCornerShape(50)).clickable { showDanmaku = !showDanmaku }) {
                         PillTag(if (showDanmaku) "弹幕 开" else "弹幕 关", c.primary, filled = showDanmaku)
                     }
+                    Box(Modifier.clip(RoundedCornerShape(50)).clickable { repo.refreshSync() }) { PillTag("🔄 刷新", c.sub) }
                     Box(Modifier.clip(RoundedCornerShape(50)).clickable { applyFullscreen(true) }) { PillTag("全屏横屏", c.accent) }
                     Spacer(Modifier.weight(1f))
                     if (room.kind == "bili") {

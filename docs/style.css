@@ -374,8 +374,31 @@ input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; hei
 input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; border-radius: 50%; background: #EAF4FF; box-shadow: 0 0 0 4px rgba(123, 216, 255, .8), 0 2px 8px rgba(0, 0, 0, .5); cursor: pointer; }
 input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 50%; background: #EAF4FF; box-shadow: 0 0 0 4px rgba(123, 216, 255, .8); }
 .card input[type=range] { background: rgba(123, 216, 255, .28); }
-.danmaku { position: absolute; left: 14px; top: 14px; display: flex; flex-direction: column; gap: 3px; pointer-events: none; }
-.danmaku span { color: #fff; font-size: 12px; font-weight: 800; background: rgba(6, 10, 36, .55); border: 1px solid rgba(160, 185, 255, .25); padding: 2px 8px; border-radius: 10px; align-self: flex-start; animation: bubIn .3s ease; }
+/* 弹幕层：整块盖在视频上，弹幕从右往左飘过去（每条随机一条泳道） */
+.danmaku { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 6; }
+.dm-fly {
+  position: absolute; left: 100%; top: 0; white-space: nowrap; will-change: transform;
+  color: #fff; font-size: 14px; font-weight: 800; letter-spacing: .3px;
+  padding: 1px 10px; border-radius: 999px;
+  background: rgba(8, 12, 40, .42);
+  border: 1px solid rgba(160, 185, 255, .45);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, .9);
+  animation-name: dmFly; animation-timing-function: linear; animation-fill-mode: forwards;
+}
+@keyframes dmFly { from { transform: translateX(0); } to { transform: translateX(calc(-100% - 100vw)); } }
+/* 影院竖屏弹幕输入条（就在视频下面，不用往下翻） */
+.dm-bar {
+  display: flex; align-items: center; gap: 6px;
+  background: rgba(10, 16, 50, .72); border: 1px solid rgba(140, 165, 255, .28);
+  border-radius: 16px; padding: 6px; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+}
+.dm-bar input {
+  flex: 1; min-width: 0; background: rgba(255, 255, 255, .07); border: 1px solid rgba(140, 165, 255, .22);
+  border-radius: 12px; color: #EAF1FF; padding: 9px 12px; font-size: 14px; outline: none;
+}
+.dm-bar input::placeholder { color: #9AA7D8; }
+.dm-bar .btn { flex: none; border-radius: 12px; padding: 9px 14px; }
+.film-ctrl .dm-bar { background: rgba(255, 255, 255, .07); border-color: rgba(160, 185, 255, .2); padding: 5px; margin-top: 8px; }
 
 /* ---------------- 提示 & 星星飘散 ---------------- */
 #toasts { position: fixed; top: calc(12px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 90; display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: none; width: 92vw; max-width: 460px; }
@@ -502,4 +525,6 @@ input, textarea, select { scroll-margin: 90px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
+  /* 飞行弹幕是核心效果，系统开了「减少动态效果」也照常飘（否则会瞬间跳到终点看不见） */
+  .dm-fly { animation-duration: var(--dur, 7s) !important; animation-iteration-count: 1 !important; }
 }
