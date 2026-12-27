@@ -1,5 +1,10 @@
 ﻿package com.ourspace.app.ui.screens
 
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import android.graphics.DashPathEffect
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.KeyboardActions
@@ -185,6 +190,7 @@ fun CinemaScreen(repo: SpaceRepository, onEnterRoom: () -> Unit) {
     var error by remember { mutableStateOf("") }
     var resolving by remember { mutableStateOf(false) }
     var ratingRecord by remember { mutableStateOf<FilmRecord?>(null) }
+    var cardPreview by remember { mutableStateOf<FilmRecord?>(null) }
     var score by remember { mutableStateOf(0) }
     var note by remember { mutableStateOf("") }
 
@@ -359,34 +365,17 @@ fun CinemaScreen(repo: SpaceRepository, onEnterRoom: () -> Unit) {
                             r.notes[myId]?.takeIf { it.isNotEmpty() }?.let { Text("我的留言：$it", color = c.sub, fontSize = 11.sp) }
                             r.notes[repo.partnerIdFlow.value]?.takeIf { it.isNotEmpty() }?.let { Text("TA 的留言：$it", color = c.sub, fontSize = 11.sp) }
                             Spacer(Modifier.height(6.dp))
-                            CuteButton("生成观影纪念卡 💌", {
-                                val rec = r
-                                val hasFrame = repo.filmFrame(rec.id) != null
-                                if (hasFrame || rec.url.isBlank()) {
-                                    shareBitmap(ctx, renderFilmCard(repo, rec), "film_card_${rec.id}.png")
-                                } else {
-                                    // 老记录还没有画面：按链接补抓一帧再出卡（抓不到就退回 🎬 占位）
-                                    repo.scope.launch {
-                                        val bmp = withContext(Dispatchers.IO) {
-                                            grabVideoFrame(ctx, runCatching { Uri.parse(rec.url) }.getOrNull(), 5000)
-                                        }
-                                        if (bmp != null) repo.saveFilmFrame(rec.id, bmp)
-                                        withContext(Dispatchers.Main) {
-                                            try {
-                                                shareBitmap(ctx, renderFilmCard(repo, rec), "film_card_${rec.id}.png")
-                                            } catch (e: Exception) {
-                                                com.ourspace.app.ui.components.mainToast(ctx, "生成失败：${e.message}")
-                                            }
-                                        }
-                                    }
-                                }
-                            }, gradient = false, small = true)
+                            CuteButton("🎴 预览 / 分享纪念卡", { cardPreview = r }, gradient = false, small = true)
                         }
                     }
                 }
             }
             Spacer(Modifier.height(10.dp))
         }
+    }
+
+    cardPreview?.let { rec ->
+        FilmCardPreviewDialog(repo, rec, onDismiss = { cardPreview = null })
     }
 
     ratingRecord?.let { r ->
@@ -604,8 +593,9 @@ fun renderFilmCard(repo: SpaceRepository, r: FilmRecord): Bitmap {
     p.strokeWidth = 3f
     p.color = 0x99FFFFFF.toInt()
     canvas.drawLine(304f, 960f, 304f, 1040f, p)
-    val title = if (r.title.length > 9) r.title.take(9) + "…" else r.title.ifBlank { "我们的电影" }
-    text(title, 344f, 1012f, 46f, 0xF6FFFFFF.toInt(), serifBold, Paint.Align.LEFT)
+    val rawTitle = r.title.ifBlank { "我们的电影" }
+    val title = if (rawTitle.length > 16) rawTitle.take(16) + "…" else rawTitle
+    text(title, 344f, 1012f, if (title.length > 9) 34f else 46f, 0xF6FFFFFF.toInt(), serifBold, Paint.Align.LEFT)
     canvas.drawLine(344f, 1040f, 846f, 1040f, p)
     p.style = Paint.Style.FILL
     sparkle(878f, 1040f, 16f, 0xE6FFFFFF.toInt())
@@ -706,6 +696,80 @@ fun shareBitmap(ctx: Context, bmp: Bitmap, fileName: String) {
         ctx.startActivity(Intent.createChooser(i, "分享纪念卡"))
     } catch (e: Exception) {
         com.ourspace.app.ui.components.mainToast(ctx, "分享失败：${e.message}")
+    }
+}
+
+/** 观影纪念卡预览：先生成卡片看效果，满意再分享 / 保存（没有剧照的旧记录会先按链接补抓一帧） */
+@Composable
+fun FilmCardPreviewDialog(repo: SpaceRepository, r: FilmRecord, onDismiss: () -> Unit) {
+    val c = LocalCute.current
+    val ctx = LocalContext.current
+    var bitmap by remember(r.id) { mutableStateOf<Bitmap?>(null) }
+    var loading by remember(r.id) { mutableStateOf(true) }
+    var note by remember(r.id) { mutableStateOf("") }
+
+    LaunchedEffect(r.id) {
+        loading = true
+        note = ""
+        // 先把缺的画面补上（有就跳过）
+        var frame = repo.filmFrame(r.id)
+        if (frame == null && r.url.isNotBlank()) {
+            val grabbed = withContext(Dispatchers.IO) {
+                grabVideoFrame(ctx, runCatching { Uri.parse(r.url) }.getOrNull(), 5000)
+            }
+            if (grabbed != null) {
+                repo.saveFilmFrame(r.id, grabbed)
+                frame = grabbed
+            } else {
+                note = "这次没抓到视频画面，先用 🎬 占位（下次观影会自动留一帧）"
+            }
+        }
+        bitmap = withContext(Dispatchers.Default) { renderFilmCard(repo, r) }
+        loading = false
+    }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize().padding(14.dp).imePadding(), contentAlignment = Alignment.Center) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                    .clip(RoundedCornerShape(24.dp)).background(c.card)
+                    .padding(14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("🎴 观影纪念卡 · 预览", color = c.text, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                    Text("✕", color = c.sub, fontSize = 16.sp, modifier = Modifier.clip(CircleShape).clickable { onDismiss() }.padding(6.dp))
+                }
+                Spacer(Modifier.height(8.dp))
+                val bmp = bitmap
+                if (loading || bmp == null) {
+                    Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(18.dp)).background(c.primary.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
+                        Text("正在生成…", color = c.sub, fontSize = 13.sp)
+                    }
+                } else {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = "观影纪念卡",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                    )
+                }
+                if (note.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(note, color = c.sub, fontSize = 11.sp, lineHeight = 16.sp)
+                }
+                Spacer(Modifier.height(12.dp))
+                val bmp2 = bitmap
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CuteButton("分享 / 保存这张卡", {
+                        if (bmp2 != null) {
+                            try { shareBitmap(ctx, bmp2, "film_card_${r.id}.png") } catch (e: Exception) { note = "分享失败：${e.message}" }
+                        }
+                    }, icon = "📤", small = true, enabled = bmp2 != null)
+                    CuteButton("关闭", onDismiss, gradient = false, small = true)
+                }
+            }
+        }
     }
 }
 
@@ -1412,17 +1476,18 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                         }.padding(horizontal = 14.dp, vertical = 7.dp)
                 )
             }
-            // 快捷弹幕
+            // 快捷弹幕（横向可滑动，只占一行高度）
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(top = 6.dp),
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp).padding(top = 5.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                listOf("哈哈哈哈", "太好看了", "注意这里", "泪目了", "好甜💗").forEach { q ->
+                listOf("哈哈哈哈", "太好看了", "注意这里", "泪目了", "好甜💗", "磕到了").forEach { q ->
                     Text(
                         q, color = c.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1,
                         modifier = Modifier.clip(RoundedCornerShape(50)).background(c.primary.copy(alpha = 0.14f))
                             .clickable { repo.sync.sendRoom("danmaku", q); showDanmaku = true }
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
             }
@@ -1456,7 +1521,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                     colors = SliderDefaults.colors(
                         thumbColor = c.primary, activeTrackColor = c.primary, inactiveTrackColor = c.primary.copy(alpha = 0.2f)
                     ),
-                    modifier = Modifier.fillMaxWidth().height(30.dp)
+                    modifier = Modifier.fillMaxWidth().height(24.dp)
                 )
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("⏪ 10s", fontSize = 13.sp, color = c.text, fontWeight = FontWeight.Bold,
@@ -1490,36 +1555,57 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                 }
             }
 
-            // 互动区
+            // 互动区：竖屏也能边看边聊（聊天记录自己一块面板，输入栏在最下面）
             val listState = rememberLazyListState()
             LaunchedEffect(chatMsgs.size) {
                 if (chatMsgs.isNotEmpty()) listState.animateScrollToItem(chatMsgs.size - 1)
             }
-            LazyColumn(
-                Modifier.weight(1f).fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
-                state = listState, verticalArrangement = Arrangement.spacedBy(6.dp)
+            Column(
+                Modifier.weight(1f).fillMaxWidth().padding(horizontal = 14.dp).padding(top = 8.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(c.card.copy(alpha = 0.78f))
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
             ) {
-                if (chatMsgs.isEmpty()) {
-                    item {
-                        Text("观影聊天室：边看边聊，还能发弹幕 💬\n点左下角 💗 给 TA 一个惊喜吧～", color = c.sub, fontSize = 12.sp, lineHeight = 18.sp)
-                    }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("💬 边看边聊", color = c.text, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (chatMsgs.isEmpty()) "还没人说话，聊两句吧～" else "${chatMsgs.size} 条消息",
+                        color = c.sub, fontSize = 10.sp
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text("发弹幕的内容也会留在这里", color = c.sub, fontSize = 9.sp)
                 }
-                items(chatMsgs) { m ->
-                    val mine = m.from == myId
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.Top) {
-                        if (!mine) {
-                            AvatarView(repo, partner?.avatar ?: "cat", 26.dp, ring = c.secondary)
-                            Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.height(4.dp))
+                LazyColumn(
+                    Modifier.fillMaxWidth().weight(1f),
+                    state = listState, verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (chatMsgs.isEmpty()) {
+                        item {
+                            Text(
+                                "看电影的时候也能随时聊两句，TA 会马上看到 💬\n点下面输入框打字，点左下角 💗 给 TA 一个惊喜吧～",
+                                color = c.sub, fontSize = 11.sp, lineHeight = 17.sp
+                            )
                         }
-                        Text(m.text, color = if (mine) Color.White else c.text, fontSize = 13.sp,
-                            modifier = Modifier.clip(RoundedCornerShape(16.dp))
-                                .background(if (mine) c.bubbleMe else c.bubbleOther)
-                                .padding(horizontal = 10.dp, vertical = 6.dp))
+                    }
+                    items(chatMsgs) { m ->
+                        val mine = m.from == myId
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.Top) {
+                            if (!mine) {
+                                AvatarView(repo, partner?.avatar ?: "cat", 24.dp, ring = c.secondary)
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            Text(m.text, color = if (mine) Color.White else c.text, fontSize = 13.sp,
+                                modifier = Modifier.clip(RoundedCornerShape(16.dp))
+                                    .background(if (mine) c.bubbleMe else c.bubbleOther)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp))
+                        }
                     }
                 }
             }
 
-            // 输入栏
+            // 聊天输入栏（竖屏常驻在最下面，键盘弹出时跟着上移）
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
                     .clip(RoundedCornerShape(50)).background(c.card.copy(alpha = 0.95f)).padding(horizontal = 8.dp, vertical = 4.dp),
@@ -1532,15 +1618,35 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                         pokeTrigger++
                     }.padding(6.dp)
                 ) { Text("💗", fontSize = 20.sp) }
-                BasicTextField(
-                    value = chatText, onValueChange = { chatText = it.take(60) },
-                    textStyle = TextStyle(color = c.text, fontSize = 14.sp),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
-                )
-                Text("弹幕", color = c.primaryDeep, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                Box(Modifier.weight(1f).padding(horizontal = 6.dp)) {
+                    if (chatText.isEmpty()) Text("边看边聊，说点什么…", color = c.sub, fontSize = 14.sp)
+                    BasicTextField(
+                        value = chatText, onValueChange = { chatText = it.take(60) },
+                        textStyle = TextStyle(color = c.text, fontSize = 14.sp),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = {
+                            val t = chatText.trim()
+                            if (t.isNotEmpty()) {
+                                repo.sendFilmChat(t)
+                                repo.sync.sendRoom("danmaku", t)
+                                danmakuList.add(t to System.currentTimeMillis())
+                                showDanmaku = true
+                                chatText = ""
+                            }
+                        }),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Text("发弹幕", color = c.primaryDeep, fontSize = 11.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
-                        if (chatText.isNotBlank()) { repo.sync.sendRoom("danmaku", chatText.trim()); showDanmaku = true }
+                        val t = chatText.trim()
+                        if (t.isNotEmpty()) {
+                            repo.sync.sendRoom("danmaku", t)
+                            danmakuList.add(t to System.currentTimeMillis())
+                            showDanmaku = true
+                            chatText = ""
+                        }
                     }.padding(horizontal = 6.dp, vertical = 6.dp))
                 Text("发送", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.clip(RoundedCornerShape(50)).background(c.primaryDeep)
@@ -1549,6 +1655,8 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                             if (t.isNotEmpty()) {
                                 repo.sendFilmChat(t)
                                 repo.sync.sendRoom("danmaku", t)
+                                danmakuList.add(t to System.currentTimeMillis())
+                                showDanmaku = true
                                 chatText = ""
                             }
                         }.padding(horizontal = 12.dp, vertical = 6.dp))

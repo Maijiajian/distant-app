@@ -398,6 +398,9 @@ input[type=range]::-moz-range-thumb { width: 16px; height: 16px; border: 0; bord
 }
 .dm-bar input::placeholder { color: #9AA7D8; }
 .dm-bar .btn { flex: none; border-radius: 12px; padding: 9px 14px; }
+/* 观影纪念卡预览 */
+.fc-prev { margin-top: 10px; border-radius: 16px; overflow: hidden; box-shadow: 0 12px 30px rgba(2, 5, 22, .55); background: #1A234F; }
+.fc-prev img { display: block; width: 100%; height: auto; }
 .film-ctrl .dm-bar { background: rgba(255, 255, 255, .07); border-color: rgba(160, 185, 255, .2); padding: 5px; margin-top: 8px; }
 
 /* ---------------- 提示 & 星星飘散 ---------------- */

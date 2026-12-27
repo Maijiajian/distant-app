@@ -6,7 +6,7 @@
   'use strict';
   var C = globalThis.OSCore;
   // 网页版版本号：和 Android 包版本同步递增，用来确认自己打开的是不是最新版
-  var APP_VER = '1.3.12';
+  var APP_VER = '1.3.13';
   var $app = document.getElementById('app');
   var $toasts = document.getElementById('toasts');
   var $hearts = document.getElementById('hearts');
@@ -64,7 +64,8 @@
     placeDraft: null, lastPokeAt: 0,
     localVideo: null, vidAsm: {}, vidUrls: {}, vidRequested: {}, vidSent: {},
     mapZoom: null, lastViewKey: '', pendingInvite: '',
-    adminPwd: LS.get('os.adminPwd', ''), adminRegAt: 0, spaceNo: ''
+    adminPwd: LS.get('os.adminPwd', ''), adminRegAt: 0, spaceNo: '',
+    filmFrames: {}, filmCapAt: 0, filmCardUrl: '', filmCardName: ''
   };
   if (!S.id.nickname) S.id.nickname = '';
   LS.set('os.id', S.id);
@@ -1468,6 +1469,270 @@
     for (var i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
     return h.toString(16);
   }
+  function filmRecordIdOf(r) { return 'fh_' + djb2((r && r.title || '') + '|' + C.todayStr()); }
+
+  /* ---------- 观影纪念卡：播放时抓一帧画面留着，随时能预览 / 下载 ---------- */
+  function captureFilmFrame(r, v) {
+    if (!r || !r.active || !v) return;
+    if (v.readyState < 2 || !v.videoWidth) return;
+    var now = Date.now();
+    if (now - (S.filmCapAt || 0) < 4000) return;
+    S.filmCapAt = now;
+    var id = filmRecordIdOf(r);
+    try {
+      var cw = 900;
+      var ch = Math.round(cw * v.videoHeight / v.videoWidth);
+      if (!isFinite(ch) || ch <= 0) return;
+      var cv = document.createElement('canvas');
+      cv.width = cw; cv.height = ch;
+      cv.getContext('2d').drawImage(v, 0, 0, cw, ch);
+      var url = cv.toDataURL('image/jpeg', 0.82);
+      if (url && S.filmFrames[id] !== url) {
+        S.filmFrames[id] = url;
+        blobPut('filmframe_' + id, url).catch(function () { });
+      }
+    } catch (e) { /* 跨域视频不能截图：忽略，纪念卡会显示占位 */ }
+  }
+  async function filmFrameOf(recId) {
+    if (S.filmFrames[recId]) return S.filmFrames[recId];
+    var v = await blobGet('filmframe_' + recId);
+    if (typeof v === 'string' && v.indexOf('data:') === 0) { S.filmFrames[recId] = v; return v; }
+    return '';
+  }
+  /** 老记录没有截图：按链接偷偷抓一帧（服务器不允许跨域就算了，退回占位） */
+  function grabRemoteFrame(url) {
+    return new Promise(function (res) {
+      if (!url || !/^https?:\/\//i.test(url)) { res(''); return; }
+      try {
+        var v = document.createElement('video');
+        v.crossOrigin = 'anonymous';
+        v.muted = true; v.preload = 'auto';
+        var done = false;
+        var finish = function (out) { if (done) return; done = true; try { v.pause(); v.src = ''; } catch (e) { } res(out); };
+        setTimeout(function () { finish(''); }, 6000);
+        v.onloadeddata = function () { try { v.currentTime = Math.min(3, (v.duration || 6) / 2); } catch (e) { } };
+        v.onseeked = function () {
+          try {
+            var cw = 900, ch = Math.round(cw * v.videoHeight / v.videoWidth);
+            var cv = document.createElement('canvas'); cv.width = cw; cv.height = ch;
+            cv.getContext('2d').drawImage(v, 0, 0, cw, ch);
+            finish(cv.toDataURL('image/jpeg', 0.82));
+          } catch (e) { finish(''); }
+        };
+        v.onerror = function () { finish(''); };
+        v.src = url;
+      } catch (e) { res(''); }
+    });
+  }
+  /** 画观影纪念卡（奶油白 × 雾蓝星空票根风，和 App 端一致） */
+  function renderFilmCard(rec, frameUrl, cb) {
+    var W = 1024, H = 1536;
+    var cv = document.createElement('canvas');
+    cv.width = W; cv.height = H;
+    var x = cv.getContext('2d');
+    var serif = 'Georgia, "Times New Roman", serif';
+    var italic = 'italic ' + serif;
+    function sparkle(cx, cy, r, color, a) {
+      x.save();
+      x.globalAlpha = (a == null ? 1 : a) * 0.32;
+      x.fillStyle = color || '#fff';
+      x.beginPath(); x.arc(cx, cy, r * 1.5, 0, Math.PI * 2); x.fill();
+      x.restore();
+      x.save();
+      x.globalAlpha = (a == null ? 1 : a);
+      x.fillStyle = color || '#fff';
+      x.beginPath();
+      var inner = r * 0.17;
+      x.moveTo(cx, cy - r);
+      x.quadraticCurveTo(cx + inner, cy - inner, cx + r, cy);
+      x.quadraticCurveTo(cx + inner, cy + inner, cx, cy + r);
+      x.quadraticCurveTo(cx - inner, cy + inner, cx - r, cy);
+      x.quadraticCurveTo(cx - inner, cy - inner, cx, cy - r);
+      x.closePath(); x.fill();
+      x.restore();
+    }
+    function txt(s, px, py, size, font, color, align, spacing) {
+      x.save();
+      x.font = size + 'px ' + font;
+      x.fillStyle = color || '#fff';
+      x.textAlign = align || 'left';
+      x.textBaseline = 'alphabetic';
+      if (spacing) { try { x.letterSpacing = (spacing / size) + 'em'; } catch (e) { } }
+      x.shadowColor = 'rgba(0,0,0,0.18)';
+      x.shadowBlur = size * 0.14;
+      x.shadowOffsetY = 2;
+      x.fillText(s, px, py);
+      x.restore();
+    }
+    function roundRect(px, py, w, h, r) {
+      x.beginPath();
+      x.moveTo(px + r, py);
+      x.arcTo(px + w, py, px + w, py + h, r);
+      x.arcTo(px + w, py + h, px, py + h, r);
+      x.arcTo(px, py + h, px, py, r);
+      x.arcTo(px, py, px + w, py, r);
+      x.closePath();
+    }
+    function draw() {
+      // 背景
+      var g = x.createLinearGradient(0, 0, W, H);
+      g.addColorStop(0, '#F4EFE6');
+      g.addColorStop(0.24, '#C4D0E8');
+      g.addColorStop(0.52, '#7285BC');
+      g.addColorStop(0.78, '#5B6DAA');
+      g.addColorStop(1, '#CFD8EC');
+      x.fillStyle = g; x.fillRect(0, 0, W, H);
+      // 柔光
+      x.fillStyle = 'rgba(255,255,255,0.33)'; x.beginPath(); x.arc(80, 50, 230, 0, 6.3); x.fill();
+      x.fillStyle = 'rgba(255,255,255,0.27)'; x.beginPath(); x.arc(930, 130, 280, 0, 6.3); x.fill();
+      x.fillStyle = 'rgba(255,255,255,0.19)'; x.beginPath(); x.arc(880, 1400, 230, 0, 6.3); x.fill();
+      x.fillStyle = 'rgba(255,255,255,0.15)'; x.beginPath(); x.arc(130, 1270, 190, 0, 6.3); x.fill();
+      // 轨道弧线
+      x.save(); x.strokeStyle = 'rgba(255,255,255,0.34)'; x.lineWidth = 3;
+      x.beginPath(); x.ellipse(900, 110, 340, 260, 0, Math.PI * 0.55, Math.PI * 1.6); x.stroke();
+      x.beginPath(); x.ellipse(150, 1360, 350, 300, 0, Math.PI * 1.4, Math.PI * 2.3); x.stroke();
+      x.beginPath(); x.ellipse(70, 640, 150, 150, 0, Math.PI * 0.4, Math.PI * 1.8); x.stroke();
+      x.restore();
+      // 卡片：深蓝玻璃
+      var cg = x.createLinearGradient(0, 96, 0, 1456);
+      cg.addColorStop(0, 'rgba(78,97,160,0.95)');
+      cg.addColorStop(0.62, 'rgba(68,87,148,0.90)');
+      cg.addColorStop(1, 'rgba(90,108,166,0.85)');
+      x.save(); x.fillStyle = cg; roundRect(56, 96, 912, 1360, 64); x.fill();
+      x.strokeStyle = 'rgba(255,255,255,0.53)'; x.lineWidth = 3.5; roundRect(56, 96, 912, 1360, 64); x.stroke();
+      // 票根缺口
+      x.beginPath(); x.arc(56, 1190, 40, -Math.PI / 2, Math.PI / 2); x.stroke();
+      x.restore();
+      // 抬头
+      sparkle(146, 180, 30);
+      txt('S H A R E D', 214, 170, 40, serif);
+      txt('M O M E N T', 214, 222, 40, serif);
+      x.save(); x.strokeStyle = 'rgba(255,255,255,0.53)'; x.lineWidth = 2.5;
+      x.beginPath(); x.moveTo(486, 196); x.lineTo(660, 196); x.stroke(); x.restore();
+      sparkle(692, 196, 13, '#fff', 0.8);
+      txt('Any video,', 766, 176, 40, italic);
+      txt('with you.', 792, 232, 40, italic);
+      sparkle(912, 276, 17, '#fff', 0.9);
+      sparkle(904, 348, 42);
+      sparkle(878, 1040, 16, '#fff', 0.9);
+      sparkle(150, 1352, 14, '#fff', 0.9);
+      sparkle(100, 1500, 22, '#fff', 0.85);
+      sparkle(922, 520, 15, '#fff', 0.85);
+      // 剧照
+      var sx0 = 96, sy0 = 372, sw = 832, sh = 520;
+      x.save(); roundRect(sx0, sy0, sw, sh, 56); x.clip();
+      x.fillStyle = 'rgba(16,32,72,0.55)'; x.fillRect(sx0, sy0, sw, sh);
+      if (frameImg && frameImg.width) {
+        var sc = Math.max(sw / frameImg.width, sh / frameImg.height);
+        var dw = frameImg.width * sc, dh = frameImg.height * sc;
+        x.drawImage(frameImg, sx0 + (sw - dw) / 2, sy0 + (sh - dh) / 2, dw, dh);
+      } else {
+        x.textAlign = 'center'; x.textBaseline = 'middle';
+        x.font = '110px serif'; x.fillStyle = 'rgba(255,255,255,0.65)';
+        x.fillText('🎬', sx0 + sw / 2, sy0 + sh / 2);
+      }
+      x.restore();
+      x.save(); x.strokeStyle = 'rgba(255,255,255,0.8)'; x.lineWidth = 4; roundRect(sx0, sy0, sw, sh, 56); x.stroke();
+      // 取景角标
+      x.lineWidth = 4.5;
+      x.beginPath(); x.moveTo(128, 404); x.lineTo(182, 404); x.moveTo(128, 404); x.lineTo(128, 458);
+      x.moveTo(128, 860); x.lineTo(182, 860); x.moveTo(128, 860); x.lineTo(128, 806); x.stroke();
+      // 播放键
+      x.fillStyle = 'rgba(255,255,255,0.24)'; x.beginPath(); x.arc(512, 632, 58, 0, 6.3); x.fill();
+      x.strokeStyle = 'rgba(255,255,255,0.8)'; x.lineWidth = 3; x.beginPath(); x.arc(512, 632, 58, 0, 6.3); x.stroke();
+      x.fillStyle = 'rgba(255,255,255,0.9)'; x.beginPath();
+      x.moveTo(498, 610); x.lineTo(538, 632); x.lineTo(498, 654); x.closePath(); x.fill();
+      x.restore();
+      // 波形 + 片名
+      var bars = [16, 30, 46, 24, 56, 34, 18, 42, 26, 14];
+      x.save(); x.fillStyle = 'rgba(255,255,255,0.95)';
+      bars.forEach(function (bh, bi) {
+        var bx = 122 + bi * 15;
+        roundRect(bx, 1000 - bh / 2, 7, bh, 4); x.fill();
+      });
+      x.strokeStyle = 'rgba(255,255,255,0.6)'; x.lineWidth = 3;
+      x.beginPath(); x.moveTo(304, 960); x.lineTo(304, 1040); x.stroke();
+      x.restore();
+      var title = String(rec.title || '我们的电影');
+      var tSize = 46;
+      if (title.length > 9) { tSize = 34; }
+      if (title.length > 16) { title = title.slice(0, 16) + '…'; }
+      txt(title, 344, 1012, tSize, serif, '#fff', 'left');
+      x.save(); x.strokeStyle = 'rgba(255,255,255,0.6)'; x.lineWidth = 3;
+      x.beginPath(); x.moveTo(344, 1040); x.lineTo(846, 1040); x.stroke(); x.restore();
+      // 留言
+      var notes = [];
+      var myId = S.id.userId, pId = S.space && S.space.partnerId;
+      if (rec.notes && rec.notes[myId]) notes.push(rec.notes[myId]);
+      if (pId && rec.notes && rec.notes[pId]) notes.push(rec.notes[pId]);
+      if (notes.length) txt('“' + notes.join('  ·  ').slice(0, 16) + '”', 344, 1102, 32, italic, 'rgba(255,255,255,0.87)', 'left');
+      // WATCHED WITH
+      x.save(); x.strokeStyle = 'rgba(255,255,255,0.8)'; x.lineWidth = 3.5;
+      x.beginPath(); x.arc(146, 1180, 12, 0, 6.3); x.stroke();
+      x.beginPath(); x.arc(146, 1218, 24, Math.PI * 1.15, Math.PI * 1.85); x.stroke();
+      x.restore();
+      txt('W A T C H E D   W I T H', 188, 1190, 26, serif, 'rgba(255,255,255,0.8)', 'left');
+      x.save(); x.fillStyle = 'rgba(255,255,255,0.18)'; roundRect(110, 1224, 456, 78, 39); x.fill();
+      x.strokeStyle = 'rgba(255,255,255,0.53)'; x.lineWidth = 3; roundRect(110, 1224, 456, 78, 39); x.stroke(); x.restore();
+      var me = (S.state.profiles || {})[myId] || {};
+      var pp = pId ? ((S.state.profiles || {})[pId] || {}) : {};
+      var names = [me.nickname || S.id.nickname || '我', pp.nickname || ''].filter(function (s) { return s; }).join(' & ').slice(0, 12) || '我们';
+      txt(names, 338, 1275, 32, serif, '#fff', 'center');
+      x.save(); x.strokeStyle = 'rgba(255,255,255,0.53)'; x.lineWidth = 3;
+      x.beginPath(); x.moveTo(606, 1224); x.lineTo(606, 1302); x.stroke();
+      // 心形
+      x.beginPath();
+      x.moveTo(676, 1194);
+      x.bezierCurveTo(662, 1180, 640, 1184, 640, 1200);
+      x.bezierCurveTo(640, 1214, 660, 1222, 676, 1236);
+      x.bezierCurveTo(692, 1222, 712, 1214, 712, 1200);
+      x.bezierCurveTo(712, 1184, 690, 1180, 676, 1194);
+      x.stroke(); x.restore();
+      txt('B Y', 730, 1190, 26, serif, 'rgba(255,255,255,0.8)', 'left');
+      x.save(); x.fillStyle = 'rgba(255,255,255,0.18)'; roundRect(640, 1224, 274, 78, 39); x.fill();
+      x.strokeStyle = 'rgba(255,255,255,0.53)'; x.lineWidth = 3; roundRect(640, 1224, 274, 78, 39); x.stroke(); x.restore();
+      var myS = rec.scores && rec.scores[myId] || 0, pS = (pId && rec.scores && rec.scores[pId]) || 0;
+      var scoreTxt = (myS <= 0 && pS <= 0) ? '还没打分' : ('⭐' + (myS || '-') + '  ⭐' + (pS || '-'));
+      txt(scoreTxt, 777, 1275, 30, serif, '#fff', 'center');
+      // 日期
+      x.save(); x.strokeStyle = 'rgba(255,255,255,0.4)'; x.lineWidth = 2.5;
+      x.beginPath(); x.moveTo(110, 1342); x.lineTo(914, 1342); x.stroke();
+      x.strokeStyle = 'rgba(255,255,255,0.8)'; x.lineWidth = 3.5;
+      roundRect(122, 1378, 52, 52, 10); x.stroke();
+      x.beginPath(); x.moveTo(122, 1392); x.lineTo(174, 1392);
+      x.moveTo(136, 1370); x.lineTo(136, 1384); x.moveTo(160, 1370); x.lineTo(160, 1384); x.stroke();
+      x.restore();
+      txt('D A T E', 198, 1394, 26, serif, 'rgba(255,255,255,0.8)', 'left');
+      txt(String(rec.date || C.todayStr()).replace(/-/g, ' - '), 198, 1440, 40, serif, '#fff', 'left');
+      txt('Good Times,', 676, 1392, 42, italic);
+      txt('Always.', 726, 1446, 42, italic);
+      txt('OurSpace · 一起看过的电影', 512, 1512, 26, serif, 'rgba(42,58,102,0.72)', 'center');
+    }
+    var frameImg = null;
+    if (frameUrl) {
+      var im = new Image();
+      im.onload = function () { frameImg = im; draw(); cb(cv); };
+      im.onerror = function () { draw(); cb(cv); };
+      im.src = frameUrl;
+    } else { draw(); cb(cv); }
+  }
+  /** 打开纪念卡预览弹窗（没有画面就按链接补抓一帧） */
+  async function openFilmCard(recId) {
+    var rec = (S.state.filmHistory || []).filter(function (f) { return f.id === recId; })[0];
+    if (!rec) { toast('没找到这次观影记录'); return; }
+    toast('🎴 正在生成观影纪念卡…', 1200);
+    var frame = await filmFrameOf(rec.id);
+    if (!frame && rec.url) {
+      frame = await grabRemoteFrame(rec.url);
+      if (frame) { S.filmFrames[rec.id] = frame; blobPut('filmframe_' + rec.id, frame).catch(function () { }); }
+    }
+    renderFilmCard(rec, frame, function (cv) {
+      S.filmCardUrl = cv.toDataURL('image/png');
+      S.filmCardName = 'film_card_' + rec.id + '.png';
+      S.modal = { type: 'filmcard', arg: rec.id, noFrame: !frame };
+      render();
+    });
+  }
   function filmStartUrl() {
     var raw = val('filmUrl').trim();
     if (!raw) { toast('先把视频直链粘贴进来'); return; }
@@ -1552,7 +1817,7 @@
       delete S.vidSent[r.videoId];
       S.localVideo = null;
     }
-    toast('🎬 ' + (who === '我' ? '你' : who) + ' 结束了这次观影');
+    toast('🎬 ' + (who === '我' ? '你' : who) + ' 结束了这次观影 · 下面可以生成 🎴 纪念卡');
     render();
   }
   function checkRoomChange() {
@@ -2237,7 +2502,8 @@
       h += '<div class="card"><div class="sec">🕰️ 一起看过的</div>' + hist.map(function (f) {
         return '<div class="list-row"><span class="ic">🎞️</span><div class="grow">' +
           '<div style="font-weight:700;font-size:13px">' + esc(f.title || '视频') + '</div>' +
-          '<div class="small">' + esc(f.date || '') + ' · ' + esc(nickOf(f.from)) + '</div></div></div>';
+          '<div class="small">' + esc(f.date || '') + ' · ' + esc(nickOf(f.from)) + '</div></div>' +
+          '<button class="chip tap" data-act="film-card" data-arg="' + esc(f.id || '') + '">🎴 纪念卡</button></div>';
       }).join('') + '</div>';
     }
     return h;
@@ -2702,7 +2968,14 @@
         '<div class="muted">解除后这个空间会从本机清除，对方也会收到通知，照片与记录会一起消失（可先「导出数据」备份）。确定吗？</div>' +
         '<div class="row mt14"><button class="btn ghost" data-act="close-modal">再想想</button>' +
         '<button class="btn" data-act="unbind-confirm" style="background:linear-gradient(90deg,#FF6B8A,#C74B6B)">确定解绑</button></div>';
-    } else if (m.type === 'leave') {
+    } else if (m.type === 'filmcard') {
+    inner = '<h3>🎴 观影纪念卡 · 预览</h3>' +
+      '<div class="fc-prev"><img src="' + esc(S.filmCardUrl || '') + '" alt="观影纪念卡"></div>' +
+      (m.noFrame ? '<div class="small mt6">这次没抓到视频画面，先用 🎬 占位；看电影时页面会自动留一帧。</div>' : '') +
+      '<div class="row mt10" style="justify-content:center;gap:8px">' +
+      '<button class="btn sm" data-act="film-card-save">⬇️ 保存图片</button>' +
+      '<button class="btn sm ghost" data-act="close-modal">关闭</button></div>';
+  } else if (m.type === 'leave') {
       var toJoin = m.next === 'join';
       inner = '<h3>🚪 退出当前空间</h3>' +
         '<div class="muted">这个空间只有你自己，退出后本机的照片、留言、纪念日等会清除（可先「导出数据」备份）。</div>' +
@@ -2805,6 +3078,19 @@
       case 'map-out': S.mapZoom = Math.max(3, (S.mapZoom || defaultMapZoom()) - 1); render(); break;
       case 'film-start-bili': filmStartBiliFromInput(); break;
       case 'film-leave': filmLeave(); break;
+      case 'film-card': openFilmCard(arg); break;
+      case 'film-card-save': {
+        if (!S.filmCardUrl) break;
+        try {
+          var a = document.createElement('a');
+          a.href = S.filmCardUrl;
+          a.download = S.filmCardName || 'ourspace-film-card.png';
+          document.body.appendChild(a); a.click();
+          setTimeout(function () { if (a.parentNode) a.parentNode.removeChild(a); }, 500);
+          toast('🎴 纪念卡已保存到下载文件夹');
+        } catch (e) { toast('保存失败：' + (e.message || e)); }
+        break;
+      }
       case 'film-play': togglePlay(); break;
       case 'film-back': seekTo(Math.max(0, currentSec() * 1000 - 10000)); break;
       case 'film-fwd': seekTo(currentSec() * 1000 + 10000); break;
@@ -2901,6 +3187,7 @@
   function updateCinemaUi() {
     var r = S.state && S.state.filmRoom;
     if (!r || !r.active) return;
+    captureFilmFrame(r, $('filmVideo'));
     var v = $('filmVideo');
     if (v && isFinite(v.duration) && v.duration > 0 && Math.abs(v.duration - (S.durSec || 0)) > 0.5) S.durSec = v.duration;
     var curSec = (v && isFinite(v.currentTime) && v.currentTime > 0) ? v.currentTime : Math.max(0, filmPosMs(r, Date.now())) / 1000;
