@@ -469,6 +469,13 @@ fun UsScreen(repo: SpaceRepository, onOpenChat: () -> Unit, onOpenInvite: () -> 
                 }
             }
 
+            // ---- 账号（OS-XXXXXX）：换手机 / 清缓存 / 电脑网页登录都靠它 ----
+            Spacer(Modifier.height(12.dp))
+            AccountCard(repo, onUpgrade = {
+                repo.store.acctUpgradeSkipped = false
+                repo.touchUi()
+            })
+
             // ---- 管理后台 ----
             Spacer(Modifier.height(12.dp))
             GlassCard(Modifier.fillMaxWidth()) {

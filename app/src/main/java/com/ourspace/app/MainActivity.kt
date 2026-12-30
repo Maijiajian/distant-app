@@ -31,6 +31,8 @@ import com.ourspace.app.data.SpaceRepository
 import com.ourspace.app.sync.GitHubCloud
 import com.ourspace.app.ui.components.AvatarView
 import com.ourspace.app.ui.components.CuteDialog
+import com.ourspace.app.ui.screens.AccountLoginScreen
+import com.ourspace.app.ui.screens.AccountUpgradeScreen
 import com.ourspace.app.ui.screens.BindSuccessScreen
 import com.ourspace.app.ui.screens.ChatScreen
 import com.ourspace.app.ui.screens.CreateSpaceScreen
@@ -117,6 +119,8 @@ fun OurSpaceApp(repo: SpaceRepository, initialCode: String, onConsumed: () -> Un
         var showJoinByMe by remember { mutableStateOf(false) }
         var joinAfterLeave by remember { mutableStateOf(false) }
         var movieInviteTitle by remember { mutableStateOf<String?>(null) }
+        val account = remember(uiTick) { repo.store.acctAccount }
+        val acctSkipped = remember(uiTick) { repo.store.acctUpgradeSkipped }
 
         // 对方开始了电影：邀请弹窗
         LaunchedEffect(Unit) {
@@ -167,7 +171,18 @@ fun OurSpaceApp(repo: SpaceRepository, initialCode: String, onConsumed: () -> Un
                     showSuccess = false
                     enteredAnyway = true
                 }
+                // 老用户（已有世界但还没有 OS- 账号）：打开新版先做一次「账号升级」，只设一次密码
+                hasSpace && account.isEmpty() && !acctSkipped -> AccountUpgradeScreen(
+                    repo,
+                    onDone = { repo.touchUi() },
+                    onSkip = if (onboard == "upgrade-force") null else ({ repo.skipAccountUpgrade() })
+                )
                 !hasSpace -> when (onboard) {
+                    "login" -> AccountLoginScreen(
+                        repo,
+                        onBack = { onboard = "welcome" },
+                        onSuccess = { onboard = "welcome"; repo.touchUi() }
+                    )
                     "create" -> CreateSpaceScreen(repo, onBack = { onboard = "welcome" }, onCreated = { onboard = "invite" })
                     "join" -> JoinScreen(repo, joinCode, onBack = {
                         joinCode = ""
@@ -183,7 +198,8 @@ fun OurSpaceApp(repo: SpaceRepository, initialCode: String, onConsumed: () -> Un
                     else -> WelcomeScreen(
                         repo, infoMsg,
                         onCreate = { onboard = "create" },
-                        onJoin = { onboard = "join" }
+                        onJoin = { onboard = "join" },
+                        onLogin = { onboard = "login" }
                     )
                 }
                 showJoinByMe -> JoinScreen(repo, "", onBack = { showJoinByMe = false })

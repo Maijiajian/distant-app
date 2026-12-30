@@ -29,6 +29,9 @@ object Crypto {
     fun sha256(d: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(d)
     fun sha256Hex(s: String): String = hex(sha256(s.toByteArray(Charsets.UTF_8)))
     fun hex(d: ByteArray): String = d.joinToString("") { "%02x".format(it) }
+    fun unhex(s: String): ByteArray = ByteArray(s.length / 2) { i ->
+        ((Character.digit(s[i * 2], 16) shl 4) or Character.digit(s[i * 2 + 1], 16)).toByte()
+    }
 
     private fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray {
         val m = Mac.getInstance("HmacSHA256")

@@ -84,7 +84,8 @@ fun WelcomeScreen(
     repo: SpaceRepository,
     infoMessage: String = "",
     onCreate: () -> Unit,
-    onJoin: () -> Unit
+    onJoin: () -> Unit,
+    onLogin: (() -> Unit)? = null
 ) {
     val c = LocalCute.current
     CuteBackground {
@@ -123,8 +124,12 @@ fun WelcomeScreen(
             CuteButton("创建我们的空间", onClick = onCreate, icon = "💗", modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(12.dp))
             CuteButton("我有邀请码，加入 TA 的空间", onClick = onJoin, icon = "💌", gradient = false, modifier = Modifier.fillMaxWidth())
+            if (onLogin != null) {
+                Spacer(Modifier.height(12.dp))
+                CuteButton("我有 OS- 账号，登录找回我的世界", onClick = onLogin, icon = "🪪", gradient = false, modifier = Modifier.fillMaxWidth())
+            }
             Spacer(Modifier.height(16.dp))
-            Text("无需注册 / 不用手机号 / 两台手机装同一个安装包即可", color = c.sub, fontSize = 12.sp, textAlign = TextAlign.Center)
+            Text("不用手机号 / 账号是 OS- 加 6 位数字（可随时升级）", color = c.sub, fontSize = 12.sp, textAlign = TextAlign.Center)
             Spacer(Modifier.height(16.dp))
         }
     }

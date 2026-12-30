@@ -5,7 +5,12 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import com.ourspace.app.App
+import com.ourspace.app.core.Account
+import com.ourspace.app.core.AccountDevice
+import com.ourspace.app.core.AccountProfile
+import com.ourspace.app.core.AccountVault
 import com.ourspace.app.core.Crypto
+import com.ourspace.app.core.VaultEnvelope
 import com.ourspace.app.media.PhotoUtils
 import com.ourspace.app.sync.SyncEngine
 import kotlinx.coroutines.CoroutineScope
@@ -343,6 +348,216 @@ class SpaceRepository(app: Application) {
                 }
             }
         }
+    }
+
+    // ================= 账号（OS-XXXXXX）=================
+    // 账号只做索引；访问必须靠密码。凭证包（userId/spaceId/spaceKey/资料）用 PBKDF2 派生的
+    // 密码密钥加密后发布到 os/v1/acct/{hash}（保留消息，broker 上只有密文）。
+
+    private val acctClient = com.ourspace.app.sync.AccountClient()
+
+    private fun acctDeviceId(): String = Crypto.hex(
+        Crypto.sha256((android.os.Build.MANUFACTURER + "|" + android.os.Build.MODEL + "|" + android.os.Build.ID).toByteArray())
+    ).take(12)
+
+    private fun buildVault(account: String): AccountVault = AccountVault(
+        account = account,
+        userId = myId,
+        spaceId = store.spaceId ?: "",
+        spaceKey = store.spaceKeyB64 ?: "",
+        profile = AccountProfile(store.nickname, store.avatar, store.signature),
+        devices = listOf(
+            AccountDevice(
+                id = acctDeviceId(),
+                name = android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL,
+                platform = "android",
+                lastSeenAt = System.currentTimeMillis()
+            )
+        ),
+        updatedAt = System.currentTimeMillis()
+    )
+
+    /** 老用户升级：生成 OS-XXXXXX 账号 + 设密码 → 发布凭证包 + 生成一次性恢复码（幂等，重复调用不换账号） */
+    fun upgradeToAccount(password: String, onDone: (ok: Boolean, account: String, recovery: String, err: String) -> Unit) {
+        val bad = Account.passwordProblem(password)
+        if (bad != null) {
+            onDone(false, "", "", bad)
+            return
+        }
+        scope.launch {
+            var account = store.acctAccount
+            if (account.isEmpty()) {
+                account = Account.genAccount()
+                var tries = 0
+                while (tries < 8) {
+                    if (acctClient.fetch(Account.accountTopic(account), 6000) == null) break
+                    account = Account.genAccount()
+                    tries++
+                }
+            }
+            val salt = store.acctSalt.ifEmpty { Account.genSalt() }
+            val key = Account.pwKey(password, salt)
+            val vault = buildVault(account)
+            val ok = acctClient.publish(Account.accountTopic(account), Account.sealVault(key, vault, salt))
+            if (!ok) {
+                onDone(false, account, "", "连不上账号节点（公共 MQTT），检查网络后重试")
+                return@launch
+            }
+            val rc = Account.genRecoveryCode()
+            acctClient.publish(Account.accountRcTopic(account), Account.sealRecovery(rc, vault, Account.genSalt()))
+            store.acctAccount = account
+            store.acctSalt = salt
+            store.acctPwCheck = Account.pwCheck(key)
+            store.acctUpgradeSkipped = false
+            touchUi()
+            toasts.tryEmit("✅ 专属账号已生成：$account")
+            onDone(true, account, rc, "")
+        }
+    }
+
+    /** 账号 + 密码登录（换手机 / 清缓存找回；多设备登录互不挤下线） */
+    fun loginWithAccount(accountRaw: String, password: String, onDone: (ok: Boolean, err: String) -> Unit) {
+        val account = Account.normalizeAccount(accountRaw)
+        if (!Account.isAccount(account)) {
+            onDone(false, "账号格式：OS- 加 6 位数字，例如 OS-123456")
+            return
+        }
+        if (password.isEmpty()) {
+            onDone(false, "请输入密码")
+            return
+        }
+        scope.launch {
+            val envJson = acctClient.fetch(Account.accountTopic(account))
+            val env = envJson?.let {
+                runCatching { AppJson.decodeFromString(VaultEnvelope.serializer(), it) }.getOrNull()
+            }
+            // 账号不存在 / 密码不对 给同一句提示，不泄露账号是否存在
+            if (env == null || env.salt.isEmpty()) {
+                onDone(false, "账号或密码不对")
+                return@launch
+            }
+            val key = Account.pwKey(password, env.salt)
+            val vault = Account.openVault(key, envJson)
+            if (vault == null) {
+                onDone(false, "账号或密码不对")
+                return@launch
+            }
+            applyAccount(vault, account, env.salt, key)
+            toasts.tryEmit("✅ 登录成功，欢迎回来")
+            onDone(true, "")
+        }
+    }
+
+    /** 忘记密码：用恢复码解出凭证包 → 用新密码重写凭证包 + 换一个新恢复码（旧的作废） */
+    fun resetPasswordByRecovery(
+        accountRaw: String, recoveryCode: String, newPassword: String,
+        onDone: (ok: Boolean, newRecovery: String, err: String) -> Unit
+    ) {
+        val account = Account.normalizeAccount(accountRaw)
+        if (!Account.isAccount(account)) {
+            onDone(false, "", "账号格式：OS- 加 6 位数字，例如 OS-123456")
+            return
+        }
+        val bad = Account.passwordProblem(newPassword)
+        if (bad != null) {
+            onDone(false, "", bad)
+            return
+        }
+        scope.launch {
+            val rcJson = acctClient.fetch(Account.accountRcTopic(account))
+            val vault = if (rcJson == null) null else Account.openRecovery(recoveryCode, rcJson)
+            if (vault == null) {
+                onDone(false, "", "账号或恢复码不对")
+                return@launch
+            }
+            val salt = Account.genSalt()
+            val key = Account.pwKey(newPassword, salt)
+            val fresh = vault.copy(account = account, updatedAt = System.currentTimeMillis())
+            val ok = acctClient.publish(Account.accountTopic(account), Account.sealVault(key, fresh, salt))
+            if (!ok) {
+                onDone(false, "", "连不上账号节点（公共 MQTT），检查网络后重试")
+                return@launch
+            }
+            val rc = Account.genRecoveryCode()
+            acctClient.publish(Account.accountRcTopic(account), Account.sealRecovery(rc, fresh, Account.genSalt()))
+            store.acctAccount = account
+            store.acctSalt = salt
+            store.acctPwCheck = Account.pwCheck(key)
+            applyAccount(fresh, account, salt, key)
+            toasts.tryEmit("✅ 密码已重设，旧恢复码已作废")
+            onDone(true, rc, "")
+        }
+    }
+
+    /** 改密码：先本地校验旧密码（pwCheck），再用新密码重写凭证包（恢复码保持不变） */
+    fun changeAccountPassword(oldPwd: String, newPwd: String, onDone: (ok: Boolean, err: String) -> Unit) {
+        val account = store.acctAccount
+        if (account.isEmpty()) {
+            onDone(false, "还没有账号，请先升级账号")
+            return
+        }
+        val bad = Account.passwordProblem(newPwd)
+        if (bad != null) {
+            onDone(false, bad)
+            return
+        }
+        val oldKey = Account.pwKey(oldPwd, store.acctSalt)
+        if (store.acctPwCheck.isNotEmpty() && Account.pwCheck(oldKey) != store.acctPwCheck) {
+            onDone(false, "旧密码不对")
+            return
+        }
+        scope.launch {
+            val envJson = acctClient.fetch(Account.accountTopic(account))
+            val vault = envJson?.let { Account.openVault(oldKey, it) } ?: buildVault(account)
+            val devices = vault.devices.filter { it.id != acctDeviceId() } + AccountDevice(
+                id = acctDeviceId(),
+                name = android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL,
+                platform = "android",
+                lastSeenAt = System.currentTimeMillis()
+            )
+            val fresh = vault.copy(account = account, devices = devices, updatedAt = System.currentTimeMillis())
+            val salt = Account.genSalt()
+            val key = Account.pwKey(newPwd, salt)
+            val ok = acctClient.publish(Account.accountTopic(account), Account.sealVault(key, fresh, salt))
+            if (!ok) {
+                onDone(false, "连不上账号节点（公共 MQTT），检查网络后重试")
+                return@launch
+            }
+            store.acctSalt = salt
+            store.acctPwCheck = Account.pwCheck(key)
+            toasts.tryEmit("✅ 密码已修改")
+            onDone(true, "")
+        }
+    }
+
+    /** 把凭证包里的身份 / 世界装回本机（登录 / 恢复之后） */
+    private suspend fun applyAccount(vault: AccountVault, account: String, salt: String, key: ByteArray) {
+        store.acctAccount = account
+        store.acctSalt = salt
+        store.acctPwCheck = Account.pwCheck(key)
+        if (vault.userId.isNotEmpty()) store.userId = vault.userId
+        if (vault.profile.nickname.isNotEmpty()) store.nickname = vault.profile.nickname
+        if (vault.profile.avatar.isNotEmpty()) store.avatar = vault.profile.avatar
+        if (vault.profile.signature.isNotEmpty()) store.signature = vault.profile.signature
+        if (vault.spaceId.isNotEmpty() && vault.spaceKey.isNotEmpty()) {
+            val changed = store.spaceId != vault.spaceId
+            store.spaceId = vault.spaceId
+            store.spaceKeyB64 = vault.spaceKey
+            if (changed) {
+                store.partnerId = null
+                runCatching { stateFile.delete() }
+                _state.value = SharedState()
+            }
+            hasSpace.value = true
+            sync.configure()
+        }
+        touchUi()
+    }
+
+    /** 升级提示被「稍后」了（不再主动弹，但「我们」页里随时能升级） */
+    fun skipAccountUpgrade() {
+        store.acctUpgradeSkipped = true
+        touchUi()
     }
 
     // ================= profile =================

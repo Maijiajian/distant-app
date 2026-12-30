@@ -6,7 +6,7 @@
   'use strict';
   var C = globalThis.OSCore;
   // 网页版版本号：和 Android 包版本同步递增，用来确认自己打开的是不是最新版
-  var APP_VER = '1.3.16';
+  var APP_VER = '1.3.17';
   var $app = document.getElementById('app');
   var $toasts = document.getElementById('toasts');
   var $hearts = document.getElementById('hearts');
@@ -99,6 +99,154 @@
       else if (!S.space.partnerId) S.pendingInvite = S.joinCodeDraft;
     }
   } catch (e) { }
+
+  /* ============================================================
+   *  账号（OS-XXXXXX）：凭证包发布在 os/v1/acct/{hash}，broker 上只有密文
+   * ============================================================ */
+  S.acct = LS.get('os.acct', { account: '', salt: '', pwCheck: '' }) || { account: '', salt: '', pwCheck: '' };
+
+  /** 开一条临时 MQTT 连接：读一个保留主题 / 发一条保留消息，用完就关 */
+  function acctFetch(topic, timeoutMs) {
+    return new Promise(function (resolve) {
+      var done = false;
+      var m = null;
+      var finish = function (v) { if (done) return; done = true; try { if (m) m.stop(); } catch (e) { } resolve(v); };
+      try {
+        m = new C.Mqtt(brokerUrl(), 'os_acct_' + C.bytesToHex(C.rand(4)), {
+          keepAlive: 45,
+          onConnected: function () { m.subscribe([topic]); },
+          onMessage: function (t, payload) {
+            if (t !== topic) return;
+            finish(C.fromUtf8(payload instanceof Uint8Array ? payload : new Uint8Array(payload)));
+          },
+          onDisconnected: function () { }
+        });
+        m.start();
+      } catch (e) { finish(null); return; }
+      setTimeout(function () { finish(null); }, timeoutMs || 9000);
+    });
+  }
+  function acctPublish(topic, payload) {
+    return new Promise(function (resolve) {
+      var done = false;
+      var m = null;
+      var finish = function (v) { if (done) return; done = true; setTimeout(function () { try { if (m) m.stop(); } catch (e) { } }, 400); resolve(v); };
+      try {
+        m = new C.Mqtt(brokerUrl(), 'os_acct_' + C.bytesToHex(C.rand(4)), {
+          keepAlive: 45,
+          onConnected: function () { finish(m.publish(topic, C.utf8(payload), true)); },
+          onMessage: function () { },
+          onDisconnected: function () { }
+        });
+        m.start();
+      } catch (e) { finish(false); return; }
+      setTimeout(function () { finish(false); }, 9000);
+    });
+  }
+  function acctDeviceId() {
+    var s = (navigator.userAgent || 'web') + '|web';
+    return C.bytesToHex(C.rand(6)).slice(0, 12) + '_' + (s.length % 97);
+  }
+  function buildVault(account) {
+    return {
+      v: 1, account: account, userId: S.id.userId,
+      spaceId: (S.space && S.space.spaceId) || '', spaceKey: (S.space && S.space.spaceKeyB64) || '',
+      profile: { nickname: S.id.nickname || '', avatar: S.id.avatar || '', signature: S.id.signature || '' },
+      devices: [{ id: acctDeviceId(), name: '浏览器', platform: 'web', lastSeenAt: Date.now() }],
+      updatedAt: Date.now()
+    };
+  }
+  async function acctUpgrade(password) {
+    var bad = C.passwordProblem(password);
+    if (bad) throw new Error(bad);
+    var account = S.acct.account || C.genAccount();
+    if (!S.acct.account) {
+      for (var i = 0; i < 8; i++) {
+        var taken = await acctFetch(await C.accountTopic(account), 6000);
+        if (!taken) break;
+        account = C.genAccount();
+      }
+    }
+    var salt = S.acct.salt || C.genSalt();
+    var key = await C.pwKey(password, salt);
+    var vault = buildVault(account);
+    var ok = await acctPublish(await C.accountTopic(account), await C.sealVault(key, vault, salt));
+    if (!ok) throw new Error('连不上账号节点（公共 MQTT），检查网络后重试');
+    var rc = C.genRecoveryCode();
+    await acctPublish(await C.accountRcTopic(account), await C.sealRecovery(rc, vault, C.genSalt()));
+    S.acct = { account: account, salt: salt, pwCheck: await C.pwCheck(key) };
+    LS.set('os.acct', S.acct);
+    return { account: account, recovery: rc };
+  }
+  function applyAcctVault(vault, account, salt, keyBytes) {
+    S.acct = { account: account, salt: salt, pwCheck: '' };
+    LS.set('os.acct', S.acct);
+    C.pwCheck(keyBytes).then(function (pc) { S.acct.pwCheck = pc; LS.set('os.acct', S.acct); });
+    if (vault.userId && vault.userId !== S.id.userId) { S.id.userId = vault.userId; }
+    if (vault.profile) {
+      if (vault.profile.nickname) S.id.nickname = vault.profile.nickname;
+      if (vault.profile.avatar) S.id.avatar = vault.profile.avatar;
+      if (vault.profile.signature != null) S.id.signature = vault.profile.signature;
+    }
+    LS.set('os.id', S.id);
+    if (vault.spaceId && vault.spaceKey) {
+      S.space = { spaceId: vault.spaceId, spaceKeyB64: vault.spaceKey, partnerId: (S.space && S.space.spaceId === vault.spaceId && S.space.partnerId) || '' };
+      LS.set('os.space', S.space);
+      S.state = LS.get('os.state.' + S.space.spaceId, null) || C.defaultState();
+      S.appliedVersion = -1;
+      S.view = 'main';
+    }
+  }
+  async function acctLogin(accountRaw, password) {
+    var account = C.normalizeAccount(accountRaw);
+    if (!C.isAccount(account)) throw new Error('账号格式：OS- 加 6 位数字，例如 OS-123456');
+    if (!password) throw new Error('请输入密码');
+    var envJson = await acctFetch(await C.accountTopic(account));
+    if (!envJson) throw new Error('账号或密码不对');
+    var env = null; try { env = JSON.parse(envJson); } catch (e) { env = null; }
+    if (!env || !env.salt) throw new Error('账号或密码不对');
+    var key = await C.pwKey(password, env.salt);
+    var vault = await C.openVault(key, envJson);
+    if (!vault) throw new Error('账号或密码不对');
+    applyAcctVault(vault, account, env.salt, key);
+    return true;
+  }
+  async function acctReset(accountRaw, rcCode, newPassword) {
+    var account = C.normalizeAccount(accountRaw);
+    if (!C.isAccount(account)) throw new Error('账号格式：OS- 加 6 位数字，例如 OS-123456');
+    var bad = C.passwordProblem(newPassword);
+    if (bad) throw new Error(bad);
+    var rcJson = await acctFetch(await C.accountRcTopic(account));
+    var vault = rcJson ? await C.openRecovery(rcCode, rcJson) : null;
+    if (!vault) throw new Error('账号或恢复码不对');
+    var salt = C.genSalt();
+    var key = await C.pwKey(newPassword, salt);
+    vault = Object.assign({}, vault, { account: account, updatedAt: Date.now() });
+    var ok = await acctPublish(await C.accountTopic(account), await C.sealVault(key, vault, salt));
+    if (!ok) throw new Error('连不上账号节点（公共 MQTT），检查网络后重试');
+    var rc = C.genRecoveryCode();
+    await acctPublish(await C.accountRcTopic(account), await C.sealRecovery(rc, vault, C.genSalt()));
+    applyAcctVault(vault, account, salt, key);
+    return { recovery: rc };
+  }
+  async function acctChangePassword(oldPw, newPw) {
+    var a = S.acct || {};
+    if (!a.account) throw new Error('还没有账号，请先升级账号');
+    var bad = C.passwordProblem(newPw);
+    if (bad) throw new Error(bad);
+    var oldKey = await C.pwKey(oldPw, a.salt || '');
+    if (a.pwCheck && (await C.pwCheck(oldKey)) !== a.pwCheck) throw new Error('旧密码不对');
+    var envJson = await acctFetch(await C.accountTopic(a.account));
+    var vault = (envJson ? await C.openVault(oldKey, envJson) : null) || buildVault(a.account);
+    var salt = C.genSalt();
+    var key = await C.pwKey(newPw, salt);
+    vault = Object.assign({}, vault, { account: a.account, updatedAt: Date.now() });
+    var ok = await acctPublish(await C.accountTopic(a.account), await C.sealVault(key, vault, salt));
+    if (!ok) throw new Error('连不上账号节点（公共 MQTT），检查网络后重试');
+    S.acct = { account: a.account, salt: salt, pwCheck: await C.pwCheck(key) };
+    LS.set('os.acct', S.acct);
+    return true;
+  }
 
   /* ============================================================
    *  轻量 UI 反馈
@@ -2200,6 +2348,7 @@
     else if (S.view === 'join') html = joinHtml();
     else if (S.view === 'join-wait') html = joinWaitHtml();
     else if (S.view === 'bound') html = boundHtml();
+    else if (S.view === 'login') html = loginHtml();
     else html = welcomeHtml();
     $app.className = (S.view === 'main' && S.cinemaFull && S.state && S.state.filmRoom && S.state.filmRoom.active) ? 'no-pad' : '';
     var vk = S.view + ':' + S.tab + ':' + (S.chatOpen ? 'c' : '') + (S.cinemaFull ? 'f' : '') + (S.state && S.state.filmRoom && S.state.filmRoom.active ? 'r' : '');
@@ -2218,6 +2367,73 @@
     }
     afterRender();
   }
+  /* ---------- 账号：界面动作 ---------- */
+  function acctMsg(id, text) {
+    var el = $(id);
+    if (el) el.textContent = text || '';
+  }
+  async function doAcctLogin() {
+    var acc = val('acct-acc') || (S.acctDraft && S.acctDraft.acc) || '';
+    var pw = val('acct-pw') || '';
+    S.acctDraftAccount = acc;
+    acctMsg('acct-msg', '正在登录…');
+    try {
+      await acctLogin(acc, pw);
+      toast('✅ 登录成功，欢迎回来', 2600);
+      S.view = 'main';
+      connectSpace();
+      render();
+    } catch (e) {
+      acctMsg('acct-msg', e.message || '登录失败');
+    }
+  }
+  async function doAcctReset() {
+    var acc = val('acct-acc') || '';
+    var rc = val('acct-rc') || '';
+    var np = val('acct-newpw') || '';
+    acctMsg('acct-msg', '正在重设…');
+    try {
+      var r = await acctReset(acc, rc, np);
+      acctMsg('acct-msg', '新恢复码：' + r.recovery + '（旧的已作废，请重新抄下来）');
+      toast('✅ 密码已重设，正在进入你的世界', 3000);
+      S.view = 'main';
+      connectSpace();
+      render();
+    } catch (e) {
+      acctMsg('acct-msg', e.message || '重设失败');
+    }
+  }
+  async function doAcctUpgrade() {
+    var pw1 = val('acct-pw') || '', pw2 = val('acct-pw2') || '';
+    if (pw1 !== pw2) { acctMsg('acct-rcbox', '两次输入的密码不一样'); return; }
+    var bad = C.passwordProblem(pw1);
+    if (bad) { acctMsg('acct-rcbox', bad); return; }
+    acctMsg('acct-rcbox', '正在生成账号与凭证包…');
+    try {
+      var r = await acctUpgrade(pw1);
+      S.acctUpgrading = false;
+      S.acctGen = '';
+      S.acctNewRecovery = r.recovery;
+      toast('✅ 账号已生成：' + r.account + '（恢复码已显示，请抄下来）', 4200);
+      render();
+      if (navigator.clipboard && navigator.clipboard.writeText) { try { navigator.clipboard.writeText(r.recovery); } catch (e) { } }
+    } catch (e) {
+      acctMsg('acct-rcbox', e.message || '升级失败');
+    }
+  }
+  async function doAcctChangePassword() {
+    var oldPw = val('acct-old') || '', newPw = val('acct-newpw') || '';
+    acctMsg('acct-mainmsg', '正在修改…');
+    try {
+      await acctChangePassword(oldPw, newPw);
+      S.acctChg = false;
+      toast('✅ 密码已修改', 2400);
+      render();
+    } catch (e) {
+      acctMsg('acct-mainmsg', e.message || '修改失败');
+    }
+  }
+
   function afterRender() {
     if (S.view === 'main' && S.tab === 2 && S.state && S.state.filmRoom && S.state.filmRoom.active) {
       if (S.state.filmRoom.kind === 'local') ensureLocalVideo();
@@ -2258,7 +2474,26 @@
       '<div class="small mt10">不用注册、不用服务器：内容先是端到端加密（AES-256-GCM），再经公共节点中转，只有你们俩能解开。网页版与 Android App 用同一套协议，数据实时互通。</div></div>' +
       '<div class="mt14"><button class="btn" data-act="goto-create">💞 创建我们的空间</button></div>' +
       '<div class="mt10"><button class="btn ghost" data-act="goto-join">🔑 我有邀请码，加入 TA 的空间</button></div>' +
+      '<div class="mt10"><button class="btn ghost" data-act="goto-login">🪪 我有 OS- 账号，登录找回我的世界</button></div>' +
       '<div class="small mt14" style="text-align:center">一个人创建 → 把邀请码发给 TA → TA 输入邀请码绑定 → 就能一起用啦 💗</div>';
+  }
+  function loginHtml() {
+    var mode = S.acctLoginMode || 'pwd';
+    return '<div class="topbar"><button class="round-btn" data-act="back-welcome">←</button>' +
+      '<div class="grow"><div class="title">登录账号</div><div class="sub">用 OS- 账号找回你的世界</div></div></div>' +
+      '<div class="row wrap" style="gap:6px">' +
+      '<button class="btn sm' + (mode === 'pwd' ? '' : ' ghost') + '" data-act="acct-mode" data-arg="pwd">密码登录</button>' +
+      '<button class="btn sm' + (mode === 'rc' ? '' : ' ghost') + '" data-act="acct-mode" data-arg="rc">用恢复码</button></div>' +
+      '<div class="card mt10">' +
+      '<label class="fld">账号（OS-123456）</label><input id="acct-acc" maxlength="12" placeholder="OS-123456" value="' + esc(S.acctDraftAccount || '') + '">' +
+      (mode === 'pwd'
+        ? '<label class="fld">密码</label><input id="acct-pw" type="password" maxlength="64" placeholder="你的密码">' +
+          '<div class="mt10"><button class="btn" data-act="acct-login">登录</button></div>' +
+          '<div class="small mt6">忘记密码？点上面「用恢复码」，用账号 + 恢复码重设密码。</div>'
+        : '<label class="fld">恢复码（XXXX-XXXX-XXXX）</label><input id="acct-rc" maxlength="20" placeholder="XXXX-XXXX-XXXX">' +
+          '<label class="fld">设置新密码（至少 8 位）</label><input id="acct-newpw" type="password" maxlength="64" placeholder="新密码">' +
+          '<div class="mt10"><button class="btn" data-act="acct-reset">重设密码并登录</button></div>') +
+      '<div class="small mt6" id="acct-msg"></div></div>';
   }
   function createHtml() {
     var av = (S.createDraft && S.createDraft.avatar) || 'bunny';
@@ -2919,6 +3154,52 @@
     }).join('');
   }
 
+  /** 「我们」页里的账号卡片：升级 / 显示账号 / 改密码 */
+  function accountCardHtml() {
+    var a = S.acct || {};
+    var h = '<div class="card"><div class="sec">🪪 我的账号</div>';
+    if (!a.account) {
+      if (!S.acctUpgrading) {
+        h += '<div class="muted">还没有专属账号。升级后换手机 / 清缓存 / 在电脑上登录，都能用「OS- 账号 + 密码」找回整个世界（照片、留言、观影记录都在）。</div>' +
+          '<div class="row wrap mt10"><button class="btn sm" data-act="acct-upgrade-open">升级我的账号（只设一次密码）</button></div>';
+      } else {
+        var acc = S.acctGen || C.genAccount();
+        S.acctGen = acc;
+        h += '<div class="small">你的账号</div>' +
+          '<div class="acct-no" id="acct-no">' + esc(acc) + '</div>' +
+          '<div class="row wrap mt6"><button class="btn sm ghost" data-act="copy-acct">复制账号</button></div>' +
+          '<label class="fld">设置密码（至少 8 位）</label><input id="acct-pw" type="password" maxlength="64" placeholder="密码">' +
+          '<label class="fld">再输一次密码</label><input id="acct-pw2" type="password" maxlength="64" placeholder="再输一次">' +
+          '<div class="small mt6" id="acct-hint">' + esc(C.passwordHint(S.acctDraftPw || '')) + '</div>' +
+          '<div class="row wrap mt10"><button class="btn sm" data-act="acct-upgrade">完成升级</button>' +
+          '<button class="btn sm plain" data-act="acct-upgrade-cancel">先不升级</button></div>';
+      }
+      h += '<div class="small mt6" id="acct-rcbox"></div>';
+    } else {
+      h += '<div class="row"><div class="grow"><div class="acct-no">' + esc(a.account) + '</div>' +
+        '<div class="small mt6">换手机 / 清缓存 / 电脑登录：用这个账号 + 密码就能回到现在的世界。</div></div>' +
+        '<button class="btn sm ghost" data-act="copy-acct">复制</button></div>';
+      if (S.acctNewRecovery) {
+        h += '<div class="card tight mt10" style="background:rgba(123,216,255,.08)">' +
+          '<div class="small">🗝 恢复码（只显示这一次）</div>' +
+          '<div class="acct-no" style="color:#FFD27A">' + esc(S.acctNewRecovery) + '</div>' +
+          '<div class="small mt6">忘记密码时用「账号 + 恢复码」重设；用过一次就换新的，请现在抄下来保存。</div>' +
+          '<div class="row wrap mt6"><button class="btn sm ghost" data-act="copy-rc">复制恢复码</button>' +
+          '<button class="btn sm plain" data-act="acct-rc-dismiss">我已抄好</button></div></div>';
+      }
+      if (!S.acctChg) {
+        h += '<div class="row wrap mt10"><button class="btn sm ghost" data-act="acct-chg-open">修改密码</button></div>';
+      } else {
+        h += '<label class="fld">旧密码</label><input id="acct-old" type="password" maxlength="64" placeholder="旧密码">' +
+          '<label class="fld">新密码（至少 8 位）</label><input id="acct-newpw" type="password" maxlength="64" placeholder="新密码">' +
+          '<div class="row wrap mt10"><button class="btn sm" data-act="acct-chg-save">保存新密码</button>' +
+          '<button class="btn sm plain" data-act="acct-chg-cancel">取消</button></div>';
+      }
+      h += '<div class="small mt6" id="acct-mainmsg"></div>';
+    }
+    return h + '</div>';
+  }
+
   function usTabHtml() {
     var st = S.state, pid = S.space.partnerId;
     var me = profileOf(S.id.userId) || myProfile();
@@ -2979,6 +3260,7 @@
         ? ('✅ 管理口令已设置 · 空间编号 <b>' + esc(S.spaceNo || '…') + '</b> · ' + (S.adminRegAt ? ('已登记（' + esc(C.fmtDateTime(S.adminRegAt)) + '）') : '正在登记…'))
         : '⚠️ 还没设置管理口令：管理后台看不到这个空间的内容') + '</div>' +
       '<div class="small mt6">后台地址：<a href="admin.html" target="_blank" rel="noopener">admin.html</a>（用同一个管理口令进入）</div></div>';
+    h += accountCardHtml();
     h += '<div class="card"><div class="sec">🧰 更多</div>' +
       '<div class="list-row" data-act="open-modal" data-arg="status"><span class="ic">💭</span><div class="grow">' +
       '<div style="font-weight:700;font-size:13px">我的状态</div><div class="small">让 TA 知道你正在做什么</div></div><span class="small">›</span></div>' +
@@ -3183,6 +3465,29 @@
         toast('🔄 正在重新同步…', 1800);
         break;
       case 'hard-refresh': toast('🔄 正在刷新页面…', 800); setTimeout(function () { location.reload(); }, 200); break;
+    case 'goto-login': S.view = 'login'; S.acctLoginMode = S.acctLoginMode || 'pwd'; render(); break;
+    case 'acct-mode': S.acctLoginMode = arg || 'pwd'; render(); break;
+    case 'acct-login': doAcctLogin(); break;
+    case 'acct-reset': doAcctReset(); break;
+    case 'acct-upgrade-open': S.acctUpgrading = true; S.acctGen = S.acct.account || C.genAccount(); render(); break;
+    case 'acct-upgrade-cancel': S.acctUpgrading = false; render(); break;
+    case 'acct-upgrade': doAcctUpgrade(); break;
+    case 'acct-chg-open': S.acctChg = true; render(); break;
+    case 'acct-chg-cancel': S.acctChg = false; render(); break;
+    case 'acct-chg-save': doAcctChangePassword(); break;
+    case 'acct-rc-dismiss': S.acctNewRecovery = ''; render(); break;
+    case 'copy-rc': {
+      if (S.acctNewRecovery && navigator.clipboard && navigator.clipboard.writeText) {
+        try { navigator.clipboard.writeText(S.acctNewRecovery); toast('恢复码已复制', 2400); } catch (e) { }
+      } else toast('恢复码：' + (S.acctNewRecovery || ''), 3200);
+      break;
+    }
+    case 'copy-acct': {
+      var accTxt = (S.acct && S.acct.account) || S.acctGen || '';
+      if (accTxt && navigator.clipboard && navigator.clipboard.writeText) { try { navigator.clipboard.writeText(accTxt); toast('账号已复制：' + accTxt, 2600); } catch (e) { } }
+      else toast('账号：' + accTxt, 3200);
+      break;
+    }
     case 'show-last-err': {
       var box = [];
       try { box = JSON.parse(localStorage.getItem('os.lastErr') || '[]'); } catch (e) { box = []; }
@@ -3264,6 +3569,8 @@
   document.addEventListener('input', function (e) {
     var id = e.target && e.target.id;
     if (id === 'chatInput') S.chatDraft = e.target.value;
+    else if (id === 'acct-pw') { var hb = $('acct-hint'); if (hb) hb.textContent = C.passwordHint(e.target.value); }
+    else if (id === 'acct-acc') S.acctDraftAccount = e.target.value;
     else if (id === 'filmChatInput' || id === 'filmChatInputFs') S.filmDraft = e.target.value;
     else if (id === 'joinCodeInput') S.joinCodeDraft = e.target.value;
     else if (id === 'filmRange') {

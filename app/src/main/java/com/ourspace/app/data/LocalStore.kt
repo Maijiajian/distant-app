@@ -175,6 +175,24 @@ class LocalStore(context: Context) {
         get() = sp.getLong("updateLastCheckAt", 0)
         set(v) = sp.edit().putLong("updateLastCheckAt", v).apply()
 
+    // ---- 账号（OS-XXXXXX）：只存账号、盐、密码校验值，明文密码永不落盘 ----
+    var acctAccount: String
+        get() = sp.getString("acctAccount", "") ?: ""
+        set(v) = sp.edit().putString("acctAccount", v).apply()
+
+    var acctSalt: String
+        get() = sp.getString("acctSalt", "") ?: ""
+        set(v) = sp.edit().putString("acctSalt", v).apply()
+
+    var acctPwCheck: String
+        get() = sp.getString("acctPwCheck", "") ?: ""
+        set(v) = sp.edit().putString("acctPwCheck", v).apply()
+
+    /** 老用户升级提示被「稍后」过 */
+    var acctUpgradeSkipped: Boolean
+        get() = sp.getBoolean("acctUpgradeSkipped", false)
+        set(v) = sp.edit().putBoolean("acctUpgradeSkipped", v).apply()
+
     fun clearSpace() {
         sp.edit()
             .remove("spaceId").remove("spaceKey").remove("partnerId").remove("boundAt")

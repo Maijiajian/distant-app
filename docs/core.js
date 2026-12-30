@@ -106,6 +106,88 @@
   }
   const adminRegTopic = spaceId => 'os/v1/admin/reg/' + spaceId;
   const ADMIN_REG_AAD = 'admin-reg';
+
+  /* ---------------- 账号体系：与 App core/Account.kt 逐字节一致 ---------------- */
+  const ACCT_PREFIX = 'OS-';
+  const ACCT_ITER = 210000;
+  const ACCT_AAD = 'acct-vault';
+  const ACCT_RC_AAD = 'acct-rc';
+  const RC_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+  const RC_LEN = 12;
+  function hexToBytes(s) {
+    const out = new Uint8Array((s || '').length / 2);
+    for (let i = 0; i < out.length; i++) out[i] = parseInt(s.substr(i * 2, 2), 16);
+    return out;
+  }
+  function genAccount() {
+    const r = rand(6);
+    let s = ACCT_PREFIX;
+    for (let i = 0; i < 6; i++) s += String(r[i] % 10);
+    return s;
+  }
+  function normalizeAccount(raw) {
+    let t = String(raw == null ? '' : raw).trim().toUpperCase().replace(/ /g, '').replace(/－/g, '-');
+    if (t.startsWith(ACCT_PREFIX)) return t;
+    if (t.startsWith('OS')) return ACCT_PREFIX + t.slice(2).replace(/^-+/, '');
+    return /^\d{6}$/.test(t) ? ACCT_PREFIX + t : t;
+  }
+  const isAccount = s => /^OS-\d{6}$/.test(normalizeAccount(s));
+  const accountTopic = async account => 'os/v1/acct/' + (await sha256Hex('os-acct-v1|' + normalizeAccount(account))).slice(0, 28);
+  const accountRcTopic = async account => (await accountTopic(account)) + '/rc';
+  const genSalt = () => bytesToHex(rand(16));
+  async function pbkdf2(password, saltHex, iter) {
+    const k = await subtle.importKey('raw', enc.encode(String(password)), 'PBKDF2', false, ['deriveBits']);
+    const bits = await subtle.deriveBits({ name: 'PBKDF2', salt: hexToBytes(saltHex), iterations: iter || ACCT_ITER, hash: 'SHA-256' }, k, 256);
+    return new Uint8Array(bits);
+  }
+  const pwKey = (password, saltHex) => pbkdf2(password, saltHex);
+  const pwCheck = async key => sha256Hex('os-pw-v1|' + bytesToHex(key));
+  function passwordProblem(pw) {
+    pw = String(pw == null ? '' : pw);
+    if (pw.length < 8) return '密码至少 8 位';
+    if (pw.length > 64) return '密码太长了（64 位以内）';
+    return null;
+  }
+  function passwordHint(pw) {
+    pw = String(pw == null ? '' : pw);
+    const mix = /\d/.test(pw) && /[^\d]/.test(pw);
+    if (pw.length >= 12 && mix) return '强度：强 👍';
+    if (pw.length >= 8 && mix) return '强度：还可以';
+    if (pw.length >= 8) return '强度：一般（建议加数字/字母混合）';
+    return '至少 8 位';
+  }
+  function genRecoveryCode() {
+    const r = rand(RC_LEN);
+    let s = '';
+    for (let i = 0; i < RC_LEN; i++) s += RC_ALPHABET[r[i] % RC_ALPHABET.length];
+    return s.slice(0, 4) + '-' + s.slice(4, 8) + '-' + s.slice(8, 12);
+  }
+  const normalizeRecoveryCode = raw => String(raw == null ? '' : raw).trim().toUpperCase().split('').filter(c => RC_ALPHABET.indexOf(c) >= 0).join('');
+  const rcKey = (code, saltHex) => pbkdf2(normalizeRecoveryCode(code), saltHex);
+  async function sealVault(key, vault, saltHex, aad) {
+    const ct = await aesEnc(key, utf8(JSON.stringify(vault)), aad || ACCT_AAD);
+    return JSON.stringify({ v: 1, salt: saltHex, ct: bytesToB64u(ct) });
+  }
+  async function openVault(key, envelopeJson, aad) {
+    try {
+      const env = JSON.parse(envelopeJson);
+      if (!env || !env.ct) return null;
+      const pt = await aesDec(key, b64uToBytes(env.ct), aad || ACCT_AAD);
+      return pt ? JSON.parse(fromUtf8(pt)) : null;
+    } catch (e) { return null; }
+  }
+  async function sealRecovery(code, vault, rcSaltHex) {
+    const key = await rcKey(code, rcSaltHex);
+    return sealVault(key, vault, rcSaltHex, ACCT_RC_AAD);
+  }
+  async function openRecovery(code, envelopeJson) {
+    try {
+      const env = JSON.parse(envelopeJson);
+      if (!env || !env.ct) return null;
+      const key = await rcKey(code, env.salt);
+      return await openVault(key, envelopeJson, ACCT_RC_AAD);
+    } catch (e) { return null; }
+  }
   const topics = {
     state: id => `os/v1/s/${id}/state`,
     presence: (id, uid) => `os/v1/s/${id}/p/${uid}`,
@@ -355,6 +437,9 @@
     rand, bytesToB64u, b64uToBytes, bytesToHex, concat, u16, u32, readU16, sha256, sha256Hex, utf8, fromUtf8,
     aesEnc, aesDec, genEcKey, ecdh, hkdf, genInviteCode, normalizeCode, extractCode, formatCode, inviteTopic, inviteRespTopic,
     genUserId, genSpaceId, genSpaceKey, genId, spaceNo, adminKey, adminRegTopic, ADMIN_REG_AAD,
+    ACCT_PREFIX, ACCT_ITER, ACCT_AAD, ACCT_RC_AAD, genAccount, normalizeAccount, isAccount,
+    accountTopic, accountRcTopic, genSalt, pbkdf2, pwKey, pwCheck, passwordProblem, passwordHint,
+    genRecoveryCode, normalizeRecoveryCode, rcKey, sealVault, openVault, sealRecovery, openRecovery,
     topics, Mqtt, defaultState, defaultRoom, merge,
     pad2, todayStr, parseDate, daysSince, daysUntil, nextAnniversary, haversineKm,
     tzId, tzOffsetMin, timeInZone, dateInZone, hourInZone, offsetLabel, fmtDateTime, relTime, AVATAR_EMOJI, STATUS, statusOf
