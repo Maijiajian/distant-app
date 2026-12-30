@@ -222,6 +222,9 @@ object GitHubCloud {
     )
 
     private suspend fun fetchManifest(): UpdateInfo? {
+        // 三个来源都问一遍，取「版本号最高」的那份：
+        // Pages 偶尔会滞后（重新部署排队中），只看第一个会误判成「已经是最新版本」
+        var best: UpdateInfo? = null
         for (base in manifestUrls) {
             val url = if (base.contains("github.io")) "$base?t=${System.currentTimeMillis()}" else base
             val req = Request.Builder().url(url).header("User-Agent", UA).build()
@@ -229,18 +232,19 @@ object GitHubCloud {
             if (r.code != 200 || r.bytes == null) continue
             try {
                 val o = json.parseToJsonElement(String(r.bytes, Charsets.UTF_8)).jsonObject
-                val ver = o["version"]?.jsonPrimitive?.contentOrNull ?: continue
-                return UpdateInfo(
-                    version = ver.trim().trimStart('v', 'V'),
+                val ver = (o["version"]?.jsonPrimitive?.contentOrNull ?: continue).trim().trimStart('v', 'V')
+                val cur = UpdateInfo(
+                    version = ver,
                     notes = o["notes"]?.jsonPrimitive?.contentOrNull ?: "",
                     assetId = 0L,
                     browserUrl = o["apk"]?.jsonPrimitive?.contentOrNull ?: "",
                     size = o["size"]?.jsonPrimitive?.longOrNull ?: 0L
                 )
+                if (best == null || compareVersions(cur.version, best!!.version) > 0) best = cur
             } catch (_: Exception) {
             }
         }
-        return null
+        return best
     }
 
     suspend fun checkLatestRelease(repoStr: String, token: String): Result<UpdateInfo?> {

@@ -102,6 +102,19 @@ class CoreLogicTest {
     )
 
     @Test
+    fun filmEndedByMergesAsUnion() {
+        // 各看各的「看完了」：并发合并后两人的 id 都要保留，否则永远等不到「双方都看完」
+        val a = base().copy(filmRoom = FilmRoomState(active = true, version = 5, updatedAt = 100, ended = true, endedBy = listOf("A")))
+        val b = base().copy(filmRoom = FilmRoomState(active = true, version = 4, updatedAt = 90, ended = true, endedBy = listOf("B")))
+        val ab = Merge.merge(a, b)
+        assertEquals(listOf("A", "B"), ab.filmRoom.endedBy)
+        assertEquals(ab, Merge.merge(b, a))
+        assertEquals(ab.filmRoom.endedBy, Merge.merge(b, a).filmRoom.endedBy)
+        // 重复合并同一份状态不会把 id 加两遍
+        assertEquals(listOf("A", "B"), Merge.merge(ab, b).filmRoom.endedBy.sorted())
+    }
+
+    @Test
     fun mergeIsCommutativeAndIdempotent() {
         val a = base().copy(
             messages = listOf(Msg(id = "m1", from = "A", ts = 100, text = "早"), Msg(id = "m2", from = "A", ts = 200, text = "晚安")),

@@ -236,7 +236,7 @@
 
   // ---------------- SharedState / CRDT（与 App 的 Merge.kt 一致） ----------------
   function defaultRoom() {
-    return { active: false, title: '', url: '', kind: 'url', fileSig: '', videoId: '', videoHash: '', videoSize: 0, videoOwner: '', playing: false, posMs: 0, anchorTs: 0, speed: 1, version: 0, actor: '', waiting: false, waitingUser: '', ended: false, updatedAt: 0 };
+    return { active: false, title: '', url: '', kind: 'url', fileSig: '', videoId: '', videoHash: '', videoSize: 0, videoOwner: '', playing: false, posMs: 0, anchorTs: 0, speed: 1, version: 0, actor: '', waiting: false, waitingUser: '', ended: false, endedBy: [], updatedAt: 0 };
   }
   function defaultState() {
     return {
@@ -274,7 +274,9 @@
     out.locations = Object.assign({}, a.locations || {});
     Object.keys(b.locations || {}).forEach(k => { const c = out.locations[k]; if (!c || (b.locations[k].updatedAt || 0) > (c.updatedAt || 0)) out.locations[k] = b.locations[k]; });
     const ra = a.filmRoom || defaultRoom(), rb = b.filmRoom || defaultRoom();
-    out.filmRoom = (rb.version > ra.version || (rb.version === ra.version && (rb.updatedAt || 0) > (ra.updatedAt || 0))) ? rb : ra;
+    const roomWinner = (rb.version > ra.version || (rb.version === ra.version && (rb.updatedAt || 0) > (ra.updatedAt || 0))) ? rb : ra;
+    const endedBy = Array.from(new Set([].concat(ra.endedBy || [], rb.endedBy || []))).sort();
+    out.filmRoom = Object.assign({}, roomWinner, { endedBy });
     out.filmHistory = mergeLww(a.filmHistory, b.filmHistory, 'film:', tombs, 90, 'ts');
     out.quickPrefs = Object.assign({}, a.quickPrefs || {});
     Object.keys(b.quickPrefs || {}).forEach(k => { const c = out.quickPrefs[k]; if (!c || (b.quickPrefs[k].updatedAt || 0) > (c.updatedAt || 0)) out.quickPrefs[k] = b.quickPrefs[k]; });

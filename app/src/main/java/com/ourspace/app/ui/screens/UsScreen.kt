@@ -1,5 +1,7 @@
 package com.ourspace.app.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.media.MediaPlayer
@@ -44,6 +46,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import coil.compose.AsyncImage
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -443,6 +446,26 @@ fun UsScreen(repo: SpaceRepository, onOpenChat: () -> Unit, onOpenInvite: () -> 
                         }, icon = "🆕", small = true, modifier = Modifier.weight(1f))
                     }
                     Text("当前版本 v${BuildConfig.VERSION_NAME}", color = c.sub, fontSize = 10.sp, modifier = Modifier.padding(top = 6.dp))
+                    val crashText = remember(uiTick) { repo.crashLog() }
+                    if (crashText.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text("🐞 上次崩溃日志", color = c.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            crashText, color = c.sub, fontSize = 9.sp, lineHeight = 13.sp,
+                            maxLines = 5, overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CuteButton("复制日志", {
+                                runCatching {
+                                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("OurSpaceCrash", crashText))
+                                }
+                                repo.toasts.tryEmit("已复制崩溃日志")
+                            }, gradient = false, small = true)
+                            CuteButton("清除", { repo.clearCrashLog(); repo.touchUi() }, gradient = false, small = true)
+                        }
+                    }
                 }
             }
 

@@ -52,12 +52,15 @@ object Merge {
             if (cur == null || v.updatedAt > cur.updatedAt) locations[k] = v
         }
 
-        val filmRoom = when {
+        val roomWinner = when {
             b.filmRoom.version > a.filmRoom.version -> b.filmRoom
             b.filmRoom.version < a.filmRoom.version -> a.filmRoom
             b.filmRoom.updatedAt > a.filmRoom.updatedAt -> b.filmRoom
             else -> a.filmRoom
         }
+        val filmRoom = roomWinner.copy(
+            endedBy = (a.filmRoom.endedBy + b.filmRoom.endedBy).distinct().sorted()
+        )
 
         val filmHistory = mergeLww(a.filmHistory, b.filmHistory, "film:", tombMap, { it.id }, { it.updatedAt }, { it.deleted })
             .sortedBy { it.ts }.takeLast(MAX_FILMS)

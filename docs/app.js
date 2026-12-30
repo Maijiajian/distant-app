@@ -1,4 +1,4 @@
-﻿/*!
+/*!
  * OurSpace Web App (PWA) — 与 Android App 数据互通
  * 所有内容在本地用 AES-256-GCM 端到端加密，公共 MQTT 节点只做中转。
  */
@@ -6,13 +6,28 @@
   'use strict';
   var C = globalThis.OSCore;
   // 网页版版本号：和 Android 包版本同步递增，用来确认自己打开的是不是最新版
-  var APP_VER = '1.3.15';
+  var APP_VER = '1.3.16';
   var $app = document.getElementById('app');
   var $toasts = document.getElementById('toasts');
   var $hearts = document.getElementById('hearts');
   var $ = function (id) { return document.getElementById(id); };
   var val = function (id) { var el = $(id); return el ? el.value : ''; };
   var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+  // 最近的 JS 异常：写进 localStorage（os.lastErr），「我们 → 看最近错误」能复制出来反馈
+  var logErr = function (msg, src) {
+    try {
+      var box = JSON.parse(localStorage.getItem('os.lastErr') || '[]');
+      box.push({ t: Date.now(), m: String(msg == null ? '' : msg).slice(0, 300), s: String(src == null ? '' : src).slice(0, 160) });
+      localStorage.setItem('os.lastErr', JSON.stringify(box.slice(-6)));
+    } catch (e) { }
+  };
+  globalThis.addEventListener('error', function (ev) {
+    logErr((ev && ev.message) || 'error', (ev && (ev.filename || '') + ':' + (ev.lineno || 0)));
+  });
+  globalThis.addEventListener('unhandledrejection', function (ev) {
+    var r = ev && ev.reason;
+    logErr('promise: ' + ((r && (r.message || r.stack)) || r || 'unknown'), (r && r.stack ? String(r.stack).split('\n')[1] || '' : ''));
+  });
   var esc = function (s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
@@ -1470,14 +1485,27 @@
   function addFilmRecord(r) {
     if (!r || !r.title) return;
     var key = djb2(r.title + '|' + C.todayStr());
-    if (S.recordedFilmKey === key) return;
-    S.recordedFilmKey = key;
+    var id = 'fh_' + key;
     var now = Date.now();
+    var sec = Math.round((r.watchedSec || r.posMs || 0) / 1000);
+    var both = !!r.watchedBoth;
     mutateState(function (s) {
+      var list = s.filmHistory || [];
+      var cur = list.filter(function (x) { return x.id === id; })[0];
+      if (cur) {
+        if (both && !cur.watchedBoth) {
+          return Object.assign({}, s, {
+            filmHistory: list.map(function (x) {
+              return x.id === id ? Object.assign({}, x, { watchedBoth: true, watchedSec: Math.max(x.watchedSec || 0, sec), updatedAt: now }) : x;
+            })
+          });
+        }
+        return s;
+      }
       return Object.assign({}, s, {
-        filmHistory: (s.filmHistory || []).concat([{
-          id: 'fh_' + key, title: r.title, url: r.url || '', date: C.todayStr(),
-          durationSec: Math.round((r.posMs || 0) / 1000), scores: {}, notes: {},
+        filmHistory: list.concat([{
+          id: id, title: r.title, url: r.url || '', date: C.todayStr(),
+          durationSec: sec, watchedBoth: both, watchedSec: sec, scores: {}, notes: {},
           from: S.id.userId, ts: now, updatedAt: now, deleted: false
         }]).slice(-90)
       });
@@ -1823,10 +1851,70 @@
     filmOp(function (b) { return Object.assign({}, b, { speed: next, posMs: curMs, anchorTs: now }); });
     toast('⏩ 倍速 ' + next + 'x');
   }
+  /* 「我也看完了」：幂等，只写一次；双方都在 endedBy 里才落一条观影记录 */
+  function filmMarkEnded() {
+    var r = S.state && S.state.filmRoom;
+    if (!r || !r.active) return;
+    var me = S.id.userId;
+    if ((r.endedBy || []).indexOf(me) >= 0) return;
+    var v = $('filmVideo');
+    var ms = (v && isFinite(v.duration) && v.duration > 0) ? Math.round(v.duration * 1000) : Math.round(filmPosMs(r, Date.now()));
+    filmOp(function (b) {
+      return Object.assign({}, b, {
+        playing: false, posMs: ms || 0, anchorTs: Date.now(), ended: true,
+        endedBy: (b.endedBy || []).concat([me])
+      });
+    });
+    ensureBothEndedRecord();
+  }
+  function filmReplay() {
+    var r = S.state && S.state.filmRoom;
+    if (!r || !r.active) return;
+    filmOp(function (b) {
+      return Object.assign({}, b, { ended: false, endedBy: [], posMs: 0, anchorTs: Date.now(), playing: true });
+    });
+    var v = $('filmVideo');
+    if (v) { try { v.currentTime = 0; v.play(); } catch (e) { } }
+    S.filmAligned = false;
+    S.filmDriftBad = 0;
+    scheduleRender();
+  }
+  function ensureBothEndedRecord() {
+    var r = S.state && S.state.filmRoom;
+    if (!r || !r.active) return;
+    var eb = r.endedBy || [];
+    if (eb.indexOf(S.id.userId) < 0) return;
+    if (!eb.some(function (u) { return u !== S.id.userId; })) return;
+    addFilmRecord(Object.assign({}, r, { watchedBoth: true, watchedSec: Math.round((S.durSec || 0) * 1000) }));
+    scheduleRender();
+  }
+  function filmEndHtml(full) {
+    var r = S.state && S.state.filmRoom;
+    if (!r || !r.active) return '';
+    var eb = r.endedBy || [];
+    if (eb.indexOf(S.id.userId) < 0) return '';
+    var both = eb.some(function (u) { return u !== S.id.userId; });
+    var recId = filmRecordIdOf(r);
+    var rec = (S.state.filmHistory || []).filter(function (x) { return x.id === recId && !x.deleted; })[0];
+    return '<div class="film-end' + (full ? ' full' : '') + '"><div class="fe-card">' +
+      '<div class="fe-emoji">🎬</div><div class="fe-t">观看完成</div><div class="fe-en">Viewing Completed</div>' +
+      '<div class="fe-name">' + esc(r.title || '一起看') + '</div>' +
+      '<div class="fe-meta">一起看了 ' + fmtTime(Math.round(S.durSec || 0)) + ' · ' + C.todayStr() + '</div>' +
+      '<div class="fe-note">' + (both ? '你们一起看完啦，已经把这次观影收进纪念册 ❤️' : 'TA 还在看，看完就一起生成纪念卡 🍿') + '</div>' +
+      '<div class="row wrap mt10" style="justify-content:center">' +
+      '<button class="btn sm" data-act="film-replay">▶️ 重新播放</button>' +
+      (rec ? '<button class="btn sm ghost" data-act="film-card" data-arg="' + esc(rec.id) + '">🎴 纪念卡</button>' : '') +
+      '</div><div class="row wrap mt6" style="justify-content:center">' +
+      '<button class="btn sm ghost" data-act="film-leave">返回双人世界</button></div>' +
+      '</div></div>';
+  }
   function filmLeave() {
     var r = S.state && S.state.filmRoom;
     if (!r || !r.active) return;
-    addFilmRecord(r);
+    addFilmRecord(Object.assign({}, r, {
+      watchedBoth: (r.endedBy || []).some(function (u) { return u !== S.id.userId; }),
+      watchedSec: Math.round((S.durSec || 0) * 1000)
+    }));
     var who = r.actor === S.id.userId ? '我' : nickOf(r.actor);
     filmOp(function (b) { return Object.assign({}, b, { active: false, playing: false, posMs: 0, finishedBy: S.id.userId }); }, true);
     S.cinemaFull = false; S.keepNode = null; S.keepNodeKey = ''; S.filmErr = '';
@@ -1872,6 +1960,7 @@
     }
     scheduleRender();
     applyFilmState(true);
+    ensureBothEndedRecord();
   }
   function applyFilmState(force) {
     var r = S.state && S.state.filmRoom;
@@ -1943,7 +2032,8 @@
     v.addEventListener('waiting', function () { if (S.space) sendRoom('buffering'); });
     v.addEventListener('ended', function () {
       var cur = S.state.filmRoom;
-      if (cur && cur.active && cur.playing) filmOp(function (b) { return Object.assign({}, b, { playing: false, posMs: 0, ended: true }); });
+      if (cur && cur.active) filmMarkEnded();
+      scheduleRender();
     });
     var src = '';
     if (r.kind === 'local') {
@@ -2506,6 +2596,7 @@
     if (!r || !r.active) return '';
     var who = r.actor === S.id.userId ? '我' : nickOf(r.actor);
     var s = (r.playing ? '▶︎ ' + who + ' 正在播放' : '⏸︎ 已暂停') + ' · ' + (r.speed || 1) + 'x';
+    if ((r.endedBy || []).some(function (u) { return u !== S.id.userId; }) && (r.endedBy || []).indexOf(S.id.userId) < 0) s = '✅ TA 已看完，等你 · ' + s;
     if (!S.partnerOnline) s += ' · TA 不在线';
     return s;
   }
@@ -2553,6 +2644,7 @@
       (S.filmErr ? '<div class="video-overlay">' + esc(S.filmErr) + '</div>' : '') +
       '<div class="video-overlay hidden" id="bufOverlay" style="background:rgba(26,20,40,.5)">⏳ ' + esc(name) + ' 正在缓冲…</div>' +
       (r.kind === 'local' && r.videoOwner !== S.id.userId && !S.vidUrls[r.videoId] ? '<div class="video-overlay" id="vidStatus">📡 正在实时接收本地视频 ' + Math.round((S.blobProgress[r.videoId] || 0) * 100) + '%…<br>收完会自动接到同一进度播放</div>' : '') +
+      filmEndHtml(false) +
       '</div>' +
       '<div class="dm-bar mt10"><input id="filmChatInput" placeholder="写句话，飘成弹幕上屏…" value="' + esc(S.filmDraft || '') + '" maxlength="40">' +
       '<button class="btn sm" data-act="send-danmaku">发弹幕</button></div>' +
@@ -2585,6 +2677,7 @@
       '<div id="videoSlot" style="position:absolute;inset:0"></div>' +
       '<div class="danmaku" id="danmakuLayer"></div>' +
       (S.filmErr ? '<div class="video-overlay" style="position:absolute;inset:0">' + esc(S.filmErr) + '</div>' : '') +
+      filmEndHtml(true) +
       '<div class="film-top' + hide + '" id="filmTop">' +
       '<button class="round-btn" data-act="film-exit-full">↙</button>' +
       '<div class="grow" style="color:#fff;font-size:13px;font-weight:800;text-shadow:0 1px 4px rgba(0,0,0,.6);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(r.title || '一起看') + '</div>' +
@@ -2904,7 +2997,9 @@
       '· 网页版支持：直链视频同步播放 · 本地视频边播边传一起看 · 足迹高德地图 · 照片墙 · 位置/天气 · 纪念日<br>' +
       '· 网页版暂不支持：B 站视频同步控制（可嵌入播放，App 支持同步）<br>' +
       '· 想当 App 用？浏览器菜单里选「添加到主屏幕」<br>' +
-      '· 两边都装 App 体验更完整，网页版随时可以打开查看 💗</div></div>';
+      '· 两边都装 App 体验更完整，网页版随时可以打开查看 💗</div>' +
+      '<div class="row wrap mt10"><button class="btn sm ghost" data-act="show-last-err">🐞 看最近错误</button></div>' +
+      '<div class="small mt6" id="lastErrBox"></div></div>';
     return h;
   }
 
@@ -3088,6 +3183,20 @@
         toast('🔄 正在重新同步…', 1800);
         break;
       case 'hard-refresh': toast('🔄 正在刷新页面…', 800); setTimeout(function () { location.reload(); }, 200); break;
+    case 'show-last-err': {
+      var box = [];
+      try { box = JSON.parse(localStorage.getItem('os.lastErr') || '[]'); } catch (e) { box = []; }
+      var txt = !box.length ? '最近没有错误记录 🎉' : box.map(function (x) {
+        return new Date(x.t).toLocaleString() + ' · ' + x.m + (x.s ? ' @ ' + x.s : '');
+      }).join('\n');
+      if (box.length && navigator.clipboard && navigator.clipboard.writeText) {
+        try { navigator.clipboard.writeText(txt); } catch (e) { }
+      }
+      var el = $('lastErrBox');
+      if (el) el.innerHTML = '<pre style="white-space:pre-wrap;word-break:break-all">' + esc(txt) + '</pre>';
+      toast(box.length ? '🐞 最近错误（已尝试复制）' : '最近没有错误记录 🎉', 3200);
+      break;
+    }
       case 'quick-danmaku': {
         var q = String(arg || '').trim();
         if (!q) break;
@@ -3104,6 +3213,7 @@
       case 'map-out': S.mapZoom = Math.max(3, (S.mapZoom || defaultMapZoom()) - 1); render(); break;
       case 'film-start-bili': filmStartBiliFromInput(); break;
       case 'film-leave': filmLeave(); break;
+    case 'film-replay': filmReplay(); break;
       case 'film-card': openFilmCard(arg); break;
       case 'film-card-save': {
         if (!S.filmCardUrl) break;

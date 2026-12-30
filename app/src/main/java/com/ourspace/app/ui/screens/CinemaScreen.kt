@@ -793,6 +793,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
     var fullscreen by remember { mutableStateOf(false) }
     var showExitDialog by remember { mutableStateOf(false) }
     var showRateDialog by remember { mutableStateOf(false) }
+    var cardRec by remember { mutableStateOf<FilmRecord?>(null) }
     var rateScore by remember { mutableStateOf(0) }
     var rateNote by remember { mutableStateOf("") }
     var showDanmaku by remember { mutableStateOf(true) }
@@ -863,6 +864,22 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
         }
     }
 
+    // 「我也看完了」：幂等，只写一次（重复调用不产生新版本）
+    fun markIEnded(durOverride: Long = -1L) {
+        val cur = repo.state.value.filmRoom
+        if (!cur.active || cur.endedBy.contains(myId)) return
+        val raw = if (durOverride >= 0) durOverride else durMs
+        val dur = raw.takeIf { it in 1..(24L * 3600_000L) } ?: 0L
+        repo.filmOp {
+            it.copy(
+                playing = false, ended = true,
+                posMs = if (dur > 0) dur else it.posMs,
+                anchorTs = System.currentTimeMillis(),
+                endedBy = (it.endedBy + myId).distinct()
+            )
+        }
+    }
+
     // 播放器事件
     DisposableEffect(exo) {
         val listener = object : Player.Listener {
@@ -871,8 +888,9 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                 buffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) playerReady = true
                 if (playbackState == Player.STATE_ENDED) {
-                    repo.filmOp { it.copy(playing = false, posMs = exo.duration.coerceAtLeast(0), anchorTs = System.currentTimeMillis(), ended = true) }
-                    showRateDialog = true
+                    // 只记一次「我这边看完了」，不再顺手弹打分框（改用「观看完成」覆盖层）
+                    val d = try { exo.duration } catch (e: Exception) { -1L }
+                    markIEnded(d)
                 }
             }
 
@@ -989,13 +1007,45 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
     // 播放过程中每隔几秒抓一帧画面，等结束观影时拿去当纪念卡封面
     LaunchedEffect(room.active, captureUri, loadedKey) {
         if (!room.active || captureUri == null) return@LaunchedEffect
-        while (true) {
+        while (repo.state.value.filmRoom.active && !repo.state.value.filmRoom.endedBy.contains(myId)) {
             delay(5000)
             val at = posMs
             if (at > 1200) {
                 val bmp = withContext(Dispatchers.IO) { grabVideoFrame(ctx, captureUri, at) }
                 if (bmp != null) capturedFrame = bmp
             }
+        }
+    }
+
+    val iEnded = room.active && room.endedBy.contains(myId)
+    val partnerEnded = room.endedBy.any { it != myId }
+    val bothEnded = iEnded && partnerEnded
+
+    // 双方都看完了：一次性写入观影记录（幂等），并补一张纪念卡要用的画面
+    LaunchedEffect(bothEnded, room.active, room.title, room.url) {
+        if (!bothEnded || !room.active) return@LaunchedEffect
+        val title = room.title.ifBlank { "我们的电影" }
+        val sec = (durMs / 1000).coerceAtLeast(0)
+        val id = repo.ensureFilmRecord(title, room.url, sec, watchedBoth = true)
+        if (!repo.filmFrameFile(id).exists()) {
+            val bmp = capturedFrame ?: withContext(Dispatchers.IO) {
+                grabVideoFrame(ctx, captureUri, (durMs - 30_000).coerceAtLeast(1000))
+            }
+            if (bmp != null) withContext(Dispatchers.IO) { repo.saveFilmFrame(id, bmp) }
+        }
+    }
+
+    // 「重新播放」：清掉结束标记，两边一起从头看
+    fun replayFilm() {
+        repo.filmOp {
+            it.copy(
+                ended = false, endedBy = emptyList(), posMs = 0,
+                anchorTs = System.currentTimeMillis(), playing = true
+            )
+        }
+        runCatching {
+            exo.seekTo(0)
+            exo.play()
         }
     }
 
@@ -1012,6 +1062,8 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
         // 对方操作了播放器：提醒我
         if (room.actor != myId && prev.version != room.version) {
             val hint = when {
+                room.endedBy.any { it != myId } && !prev.endedBy.any { it != myId } ->
+                    if (room.endedBy.contains(myId)) "你们一起看完啦 🎉" else "TA 已看完，等你 👍"
                 room.ended && !prev.ended -> "TA 结束了这场观影 🍿"
                 room.playing != prev.playing -> if (room.playing) "TA 继续播放了 ▶️" else "TA 暂停了播放 ⏸️"
                 room.speed != prev.speed -> "TA 把倍速调成了 ${room.speed}x"
@@ -1117,7 +1169,9 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
 
     fun exitRoom(saveRecord: Boolean) {
         if (saveRecord) {
-            val recId = repo.addFilmRecord(room.title.ifBlank { "我们的电影" }, room.url, (durMs / 1000).coerceAtLeast(0))
+            markIEnded()
+            val both = room.endedBy.any { it != myId }
+            val recId = repo.ensureFilmRecord(room.title.ifBlank { "我们的电影" }, room.url, (durMs / 1000).coerceAtLeast(0), watchedBoth = both)
             // 纪念卡要带上刚看的画面：优先用播放过程中抓的那一帧，没有就现场再抓一帧
             val src = captureUri
             val at = posMs
@@ -1723,7 +1777,9 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                     Spacer(Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         CuteButton("保存", {
-                            val rec = repo.state.value.filmHistory.lastOrNull()
+                            val id = repo.filmRecordId(room.title.ifBlank { "我们的电影" })
+                            val rec = repo.state.value.filmHistory.firstOrNull { it.id == id }
+                                ?: repo.state.value.filmHistory.lastOrNull()
                             if (rec != null) repo.rateFilm(rec.id, rateScore.takeIf { it > 0 }, rateNote.trim())
                             showRateDialog = false
                         }, small = true)
@@ -1733,6 +1789,45 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
             }
         }
     }
+
+    // 观看完成覆盖层：不退出页面、不清空世界，可以重播 / 看纪念卡 / 返回
+    if (iEnded && !showRateDialog && cardRec == null) {
+        val todayLabel = remember { java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault()).format(java.util.Date()) }
+        val titleForRec = room.title.ifBlank { "我们的电影" }
+        Dialog(onDismissRequest = { }) {
+            GlassCard(Modifier.fillMaxWidth(), padding = 20.dp) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("🎬", fontSize = 34.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Text("观看完成", color = c.text, fontWeight = FontWeight.ExtraBold, fontSize = 19.sp)
+                    Text("Viewing Completed", color = c.sub, fontSize = 11.sp, letterSpacing = 1.5.sp)
+                    Spacer(Modifier.height(10.dp))
+                    Text(titleForRec, color = c.primaryDeep, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 2)
+                    Spacer(Modifier.height(6.dp))
+                    Text("一起看了 ${fmtTime(durMs.coerceAtLeast(room.posMs))} · $todayLabel", color = c.sub, fontSize = 12.sp)
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        if (bothEnded) "你们一起看完啦，已经把这次观影收进纪念册 ❤️"
+                        else "TA 还在看，看完就一起生成纪念卡 🍿",
+                        color = c.sub, fontSize = 12.sp
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CuteButton("▶️ 重新播放", { replayFilm() }, small = true)
+                        CuteButton("🎴 纪念卡", {
+                            cardRec = repo.state.value.filmHistory.firstOrNull { it.id == repo.filmRecordId(titleForRec) }
+                        }, gradient = false, small = true)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CuteButton("⭐ 打分留言", { showRateDialog = true }, gradient = false, small = true)
+                        CuteButton("返回双人世界", { exitRoom(false) }, gradient = false, small = true)
+                    }
+                }
+            }
+        }
+    }
+    cardRec?.let { rec -> FilmCardPreviewDialog(repo, rec, onDismiss = { cardRec = null }) }
 }
 
 @Composable

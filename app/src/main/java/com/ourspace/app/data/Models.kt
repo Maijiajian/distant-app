@@ -144,6 +144,8 @@ data class FilmRoomState(
     val waiting: Boolean = false,
     val waitingUser: String = "",
     val ended: Boolean = false,
+    // 谁点了「看完了」：单调增长集合，合并时做并集，双方都在里面才算这次一起看完
+    val endedBy: List<String> = emptyList(),
     val updatedAt: Long = 0
 )
 
@@ -154,6 +156,9 @@ data class FilmRecord(
     val url: String = "",
     val date: String = "",
     val durationSec: Long = 0,
+    // 双方都看完才写记录；老记录缺省 false
+    val watchedBoth: Boolean = false,
+    val watchedSec: Long = 0,
     val scores: Map<String, Int> = emptyMap(),
     val notes: Map<String, String> = emptyMap(),
     val from: String = "",

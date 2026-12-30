@@ -41,6 +41,22 @@ sealed class JoinUi {
 class SpaceRepository(app: Application) {
     private val tag = "OurSpaceRepo"
     val app: Application = app
+
+    /** 上次崩溃留下的日志（App.kt 里写的），空串表示没有 */
+    fun crashLog(): String = try {
+        val f = File(app.filesDir, "crash/last-crash.txt")
+        if (f.exists()) f.readText().take(8000) else ""
+    } catch (e: Exception) {
+        ""
+    }
+
+    fun clearCrashLog() {
+        try {
+            File(app.filesDir, "crash/last-crash.txt").delete()
+        } catch (e: Exception) {
+        }
+    }
+
     val store = LocalStore(app)
     val io = Dispatchers.IO.limitedParallelism(1)
     val scope = CoroutineScope(SupervisorJob() + io)
@@ -993,6 +1009,47 @@ class SpaceRepository(app: Application) {
                 id = id, title = title, url = url, date = todayString(),
                 durationSec = durationSec, from = myId, ts = now, updatedAt = now
             )).takeLast(Merge.MAX_FILMS))
+        }
+        return id
+    }
+
+    /**
+     * 观影记录 id：跟网页 djb2 同算法（title|date），
+     * 这样 App 和网页各自为同一场观影写记录时也会落到同一个 id，合并后不会重复。
+     */
+    fun filmRecordId(title: String, date: String = todayString()): String {
+        var h = 5381L
+        for (ch in "$title|$date") h = (h * 33 + ch.code) and 0xFFFFFFFFL
+        return "fh_" + java.lang.Long.toHexString(h)
+    }
+
+    /**
+     * 写观影记录：同一部片同一天只写一条（幂等）。
+     * watchedBoth=true 表示双方都看完了；已经有一条没标记「一起看完」的记录时顺手补上标记。
+     */
+    fun ensureFilmRecord(title: String, url: String, watchedSec: Long, watchedBoth: Boolean = true): String {
+        val date = todayString()
+        val id = filmRecordId(title, date)
+        val now = System.currentTimeMillis()
+        val sec = watchedSec.coerceAtLeast(0)
+        updateState { s ->
+            val cur = s.filmHistory.firstOrNull { it.id == id }
+            when {
+                cur == null -> s.copy(
+                    filmHistory = (s.filmHistory + FilmRecord(
+                        id = id, title = title, url = url, date = date, durationSec = sec,
+                        watchedBoth = watchedBoth, watchedSec = sec, from = myId, ts = now, updatedAt = now
+                    )).takeLast(Merge.MAX_FILMS)
+                )
+                watchedBoth && !cur.watchedBoth -> s.copy(
+                    filmHistory = s.filmHistory.map {
+                        if (it.id == id) it.copy(
+                            watchedBoth = true, watchedSec = maxOf(it.watchedSec, sec), updatedAt = now
+                        ) else it
+                    }
+                )
+                else -> s
+            }
         }
         return id
     }
