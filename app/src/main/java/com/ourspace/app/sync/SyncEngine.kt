@@ -687,6 +687,12 @@ class SyncEngine(private val repo: SpaceRepository) {
 
     // ---------------- blobs ----------------
 
+    /** 正在边播边传本地视频（实时同看）？这时候照片/头像要让路，否则同一条连接被抢爆、视频必卡 */
+    private fun liveVideoBusy(): Boolean {
+        val r = repo.state.value.filmRoom
+        return r.active && r.kind == "local" && r.videoId.startsWith(LiveConst.PREFIX) && r.videoOwner == repo.myId
+    }
+
     private suspend fun kickBlobs() {
         if (client?.isConnected() != true) return
         repo.retryMissingPartnerBlobs()
@@ -695,7 +701,9 @@ class SyncEngine(private val repo: SpaceRepository) {
         val now = System.currentTimeMillis()
         // 以前要求「TA 在线」才补发：对方在线状态一旦没收到（或刚上线那一下丢了包），照片就永远卡在「同步中」
         val online = repo.partnerOnline.value
+        val liveBusy = liveVideoBusy()
         for (id in pending) {
+            if (liveBusy && !id.startsWith("vid_")) continue   // 边看边传期间照片让路（对方 blobreq 仍会立刻补）
             val last = blobSentAt[id] ?: 0L
             val throttle = when {
                 id.startsWith("vid_") -> 45_000L
@@ -740,7 +748,13 @@ class SyncEngine(private val repo: SpaceRepository) {
                 val enc = Crypto.encrypt(key, plain, "blob|$blobId|$i")
                 c.publish(Topics.blob(sid, blobId, i), enc, retain = false)
                 repo.setBlobProgress(blobId, (i + 1).toFloat() / total)
-                if (i < total - 1) delay(if (isVideo) 25 else 8)
+                // 边播边传期间，照片分片放慢（150ms/片），把带宽留给实时视频
+                val gap = when {
+                    isVideo -> 25L
+                    liveVideoBusy() -> 150L
+                    else -> 8L
+                }
+                if (i < total - 1) delay(gap)
             }
         } finally {
             sendingNow.remove(blobId)

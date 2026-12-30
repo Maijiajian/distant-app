@@ -228,7 +228,7 @@ class LiveStreamDataSource(private val repo: SpaceRepository) : BaseDataSource(f
         if (length == 0) return 0
         if (!opened) return C.RESULT_END_OF_INPUT
         if (pos >= end) return C.RESULT_END_OF_INPUT
-        val want = minOf(length.toLong(), end - pos, 512L * 1024L).toInt()
+        val want = minOf(length.toLong(), end - pos, 128L * 1024L).toInt()
         val data = repo.streamReadAt(streamId, pos, want)
             ?: throw IOException("live-stream-timeout")
         System.arraycopy(data, 0, buffer, offset, data.size)
@@ -327,43 +327,67 @@ class LiveVideoSender(
 
     private suspend fun runLoop() {
         // 首包：开头 + 结尾（让对方的解码器尽快拿到 moov 并出第一帧）
-        val head = (0 until minOf(4, total)).toList()
-        val tail = ((total - 4).coerceAtLeast(0) until total).toList()
+        val head = (0 until minOf(6, total)).toList()
+        val tail = ((total - 6).coerceAtLeast(0) until total).toList()
         for (i in (head + tail).distinct()) {
             sendIdx(i)
-            delay(25)
+            delay(20)
         }
         seqNext = minOf(head.size, total)
+
+        // 令牌桶限速：公共免费节点吃不下 4MB/s（以前 96KB/22ms），超了就丢包 → 对方卡 30 秒。
+        // 起步 1.1MB/s（≈9Mbps），对方一直在催（urgent 多）就提速，长时间没人催就降速。
+        var budget = 1_100_000.0
+        var credit = 0.0
+        var lastTick = System.currentTimeMillis()
+        var lastUrgentAt = lastTick
+        var lastProgressAt = lastTick
         while (job?.isActive == true) {
-            var sent = 0
-            // 1) 对方急需的分片（起播 / 拖动 / 丢包补发）
-            while (sent < 10) {
+            val now = System.currentTimeMillis()
+            credit += budget * (now - lastTick) / 1000.0
+            lastTick = now
+            credit = minOf(credit, budget * 0.35)   // 最多攒 350ms 的额度，避免一阵猛发
+
+            // 1) 对方急需的分片（起播 / 拖动 / 丢包补发）：优先且不占预算
+            var urgentSent = 0
+            while (urgentSent < 6) {
                 val i = urgent.poll() ?: break
                 sendIdx(i)
-                sent++
-                delay(20)
+                urgentSent++
+                lastUrgentAt = now
             }
-            // 2) 跟随自己的播放进度做预读（读取主线程维护的快照，避免跨线程访问 ExoPlayer）
-            val pb = repo.livePlayback
-            val posMs = pb?.posMs ?: 0L
-            val durMs = pb?.durMs ?: 0L
-            val playing = pb?.playing ?: false
-            val bps = if (durMs > 0) fileSize * 1000.0 / durMs else 350_000.0
-            val aheadMs = if (playing) 15_000L else 2_500L
-            val targetIdx = (((posMs + aheadMs) / 1000.0 * bps) / LiveConst.CHUNK).toInt().coerceIn(0, total - 1)
-            var extra = 0
-            while (seqNext <= targetIdx && sent < 14 && extra < 6) {
-                val i = seqNext
-                val last = synchronized(sentAt) { sentAt[i] ?: 0L }
-                if (last == 0L || System.currentTimeMillis() - last > 20_000) {
-                    sendIdx(i)
-                    sent++
+            if (urgentSent > 0) credit -= LiveConst.CHUNK * urgentSent / 2
+
+            // 2) 跟随自己的播放进度做预读（并发度受令牌桶约束 → 平滑，不再「发一阵停一下」）
+            if (credit >= LiveConst.CHUNK) {
+                val pb = repo.livePlayback
+                val posMs = pb?.posMs ?: 0L
+                val durMs = pb?.durMs ?: 0L
+                val playing = pb?.playing ?: false
+                val bps = if (durMs > 0) fileSize * 1000.0 / durMs else 350_000.0
+                val aheadMs = if (playing) 8_000L else 2_500L
+                val targetIdx = (((posMs + aheadMs) / 1000.0 * bps) / LiveConst.CHUNK).toInt().coerceIn(0, total - 1)
+                var sent = 0
+                while (seqNext <= targetIdx && credit >= LiveConst.CHUNK && sent < 4) {
+                    val i = seqNext
+                    val last = synchronized(sentAt) { sentAt[i] ?: 0L }
+                    if (last == 0L || now - last > 20_000) {
+                        sendIdx(i)
+                        credit -= LiveConst.CHUNK
+                        sent++
+                        lastProgressAt = now
+                    }
+                    seqNext++
                 }
-                seqNext++
-                extra++
-                delay(22)
             }
-            delay(180)
+
+            // 3) 自适应：被催得频繁 → 提速；长时间没人催 → 慢慢降速（把带宽让给照片/别的）
+            if (now - lastUrgentAt < 2_000 && now - lastProgressAt < 2_000) {
+                budget = minOf(budget * 1.06, 2_000_000.0)
+            } else if (now - lastUrgentAt > 6_000) {
+                budget = maxOf(budget * 0.94, 600_000.0)
+            }
+            delay(25)
         }
     }
 }

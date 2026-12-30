@@ -6,7 +6,7 @@
   'use strict';
   var C = globalThis.OSCore;
   // 网页版版本号：和 Android 包版本同步递增，用来确认自己打开的是不是最新版
-  var APP_VER = '1.3.14';
+  var APP_VER = '1.3.15';
   var $app = document.getElementById('app');
   var $toasts = document.getElementById('toasts');
   var $hearts = document.getElementById('hearts');
@@ -65,7 +65,8 @@
     localVideo: null, vidAsm: {}, vidUrls: {}, vidRequested: {}, vidSent: {},
     mapZoom: null, lastViewKey: '', pendingInvite: '',
     adminPwd: LS.get('os.adminPwd', ''), adminRegAt: 0, spaceNo: '',
-    filmFrames: {}, filmCapAt: 0, filmCardUrl: '', filmCardName: ''
+    filmFrames: {}, filmCapAt: 0, filmCardUrl: '', filmCardName: '',
+    filmAligned: true, filmDriftBad: 0, filmLastSeekAt: 0, vidBudget: 1100000, vidCredit: 0, vidTickAt: 0
   };
   if (!S.id.nickname) S.id.nickname = '';
   LS.set('os.id', S.id);
@@ -415,7 +416,7 @@
         if (m.extra) uploadBlob(m.extra);
         break;
       case 'vidreq':
-        if (S.localVideo && S.localVideo.id === (m.extra || '')) sendVideoChunks(S.localVideo.id, S.localVideo.bytes);
+        if (S.localVideo && S.localVideo.id === (m.extra || '')) sendVideoChunks(S.localVideo.id, S.localVideo.file || S.localVideo.bytes);
         break;
       case 'movie_invite':
         S.movieBanner = m.text || '一部电影';
@@ -858,7 +859,9 @@
         S.mqtt.publish(C.topics.blob(S.space.spaceId, id, i), enc, false);
         S.blobProgress[id] = (i + 1) / total;
         if (S.tab === 3 && S.view === 'main') scheduleRender();
-        if (i < total - 1) await sleep(8);
+        // 边播边传本地视频时，照片分片放慢（150ms/片），把带宽留给实时视频
+        var liveBusy = S.localVideo && S.space && S.state && S.state.filmRoom && S.state.filmRoom.active && S.state.filmRoom.kind === 'local';
+        if (i < total - 1) await sleep(liveBusy ? 150 : 8);
       }
     } finally {
       S.sendingBlob[id] = false;
@@ -870,6 +873,9 @@
   function kickBlobs() {
     if (!S.space || !S.mqtt || !S.mqtt.connected) return;
     if (!S.pendingBlobs.length) return;
+    // 正在边播边传本地视频：照片补发让路（对方明确 blobreq 的仍会立刻补），否则同一条连接被抢爆、视频必卡
+    var liveBusy = S.localVideo && S.state && S.state.filmRoom && S.state.filmRoom.active && S.state.filmRoom.kind === 'local';
+    if (liveBusy) return;
     var now = Date.now();
     // 以前要求「TA 在线」才补发：一旦对方在线状态没收到（或对方刚上线那一下丢了消息），照片就永远卡住
     var gap = S.partnerOnline ? 5000 : 20000;
@@ -907,19 +913,32 @@
       toast('🎬 本地视频收到啦，马上同步播放');
     }
   }
-  function sendVideoChunks(id, bytes) {
-    if (!bytes || !id || S.vidSent[id]) return;
+  function sendVideoChunks(id, src) {
+    if (!src || !id || S.vidSent[id]) return;
     S.vidSent[id] = true;
     (async function () {
       try {
-        var total = Math.ceil(bytes.length / VCHUNK);
-        if (!total) return;
+        var size = src.size || 0;
+        var total = Math.ceil(size / VCHUNK);
+        if (!total || total > 60000) return;
         var key = spaceKey();
+        // 令牌桶限速：公共免费节点吃不下 96KB/6ms（≈16MB/s），超了只会丢包让对方卡住
+        S.vidBudget = 1100000; S.vidCredit = 0; S.vidTickAt = Date.now();
         for (var i = 0; i < total; i++) {
           var guard = 0;
           while (S.space && (!S.mqtt || !S.mqtt.connected) && guard < 120) { await sleep(500); guard++; }
           if (!S.space || !S.mqtt || !S.mqtt.connected) break;
-          var part = bytes.subarray(i * VCHUNK, Math.min(bytes.length, (i + 1) * VCHUNK));
+          // 等令牌（最多攒 400ms 的量，避免一阵猛发）
+          while (true) {
+            var nowT = Date.now();
+            S.vidCredit = Math.min(S.vidBudget * 0.4, S.vidCredit + S.vidBudget * (nowT - S.vidTickAt) / 1000);
+            S.vidTickAt = nowT;
+            if (S.vidCredit >= VCHUNK) { S.vidCredit -= VCHUNK; break; }
+            await sleep(16);
+          }
+          // 分块读（不再把整个 300MB 读进内存）
+          var slice = src.slice(i * VCHUNK, Math.min(size, (i + 1) * VCHUNK));
+          var part = new Uint8Array(await slice.arrayBuffer());
           var enc = await C.aesEnc(key, C.concat(C.u16(total), part), 'blob|' + id + '|' + i);
           S.mqtt.publish(C.topics.blob(S.space.spaceId, id, i), enc, false);
           S.blobProgress[id] = (i + 1) / total;
@@ -927,7 +946,7 @@
             var el = $('vidSendStatus');
             if (el) el.textContent = '📤 正在实时传给 TA：' + Math.round(S.blobProgress[id] * 100) + '%';
           }
-          await sleep(6);
+          if (i % 8 === 7) await sleep(0);   // 让出主线程，别把 <video> 的帧率拖下去
         }
       } catch (e) { console.warn('sendVideoChunks', e); }
       finally { S.vidSent[id] = false; delete S.blobProgress[id]; }
@@ -938,15 +957,15 @@
     if (file.size > 320 * 1024 * 1024) { toast('本地视频太大啦（建议 300MB 以内）', 3600); return; }
     try {
       toast('🎞️ 正在读取本地视频…', 1500);
-      var bytes = new Uint8Array(await file.arrayBuffer());
       var id = 'vid_' + C.genId();
       if (S.localVideo) { try { URL.revokeObjectURL(S.localVideo.url); } catch (e) { } }
-      S.localVideo = { id: id, name: file.name || '本地视频', mime: file.type || 'video/mp4', bytes: bytes, url: URL.createObjectURL(file) };
+      // 只保留 File 引用，边传边按块读（以前 arrayBuffer() 会把 300MB 整个读进内存 → 卡死/白屏）
+      S.localVideo = { id: id, name: file.name || '本地视频', mime: file.type || 'video/mp4', size: file.size, file: file, url: URL.createObjectURL(file) };
       var title = String(file.name || '本地视频').replace(/\.[a-z0-9]{2,5}$/i, '') || '本地视频';
       var old = baseRoom();
       var next = Object.assign({}, C.defaultRoom(), {
         active: true, title: title, url: '', kind: 'local', fileSig: S.localVideo.mime, videoId: id,
-        videoSize: bytes.length, videoOwner: S.id.userId, playing: false, posMs: 0, anchorTs: Date.now(), speed: 1,
+        videoSize: S.localVideo.size, videoOwner: S.id.userId, playing: false, posMs: 0, anchorTs: Date.now(), speed: 1,
         version: (old.version || 0) + 1, actor: S.id.userId, updatedAt: Date.now()
       });
       S.state.filmRoom = next;
@@ -957,7 +976,7 @@
       persistState(); schedulePublish(60);
       render();
       sendRoom('movie_invite', title);
-      sendVideoChunks(id, bytes);
+      sendVideoChunks(id, file);
       toast('🎬 本地视频开始播放啦，正在边播边加密传给 TA');
     } catch (e) { toast('读取视频失败：' + ((e && e.message) || e)); }
   }
@@ -1860,10 +1879,16 @@
     var v = $('filmVideo');
     if (!v) return;
     var target = Math.max(0, filmPosMs(r, Date.now())) / 1000;
-    if (force || (r.playing && Math.abs(v.currentTime - target) > 1.5)) {
+    var baseRate = Math.min(3, Math.max(0.25, r.speed || 1));
+    // 只有「还没对齐过 / 我自己拖的 / 差得离谱(>6s)」才硬拽进度；
+    // 其余交给 updateCinemaUi 里的三层纠偏（否则对方每几秒重发一次状态就抖一下）
+    var mine = r.actor === S.id.userId;
+    var diff = Math.abs(v.currentTime - target);
+    if (force && (!S.filmAligned || mine || diff > 6)) {
       try { v.currentTime = target; } catch (e) { }
+      S.filmAligned = true;
     }
-    try { v.playbackRate = Math.min(3, Math.max(0.25, r.speed || 1)); } catch (e) { }
+    try { v.playbackRate = baseRate; } catch (e) { }
     if (r.playing) {
       var p = v.play();
       if (p && p.catch) p.catch(function () { });
@@ -1902,6 +1927,7 @@
     v.controls = false;
     slot.appendChild(v);
     S.keepNode = v; S.keepNodeKey = key; S.videoKey = key;
+    S.filmAligned = false; S.filmDriftBad = 0;
     v.addEventListener('error', function () {
       S.filmErr = r.kind === 'local'
         ? '这个本地视频浏览器放不了（建议 MP4 / H.264），可以换成直链播放'
@@ -3210,8 +3236,27 @@
       buf.className = (Date.now() - (S.partnerBufferingAt || 0) < 7000) ? 'video-overlay' : 'video-overlay hidden';
     }
     if (r.playing && (r.kind === 'url' || r.kind === 'local') && v && isFinite(v.currentTime)) {
+      // 三层纠偏：对齐不动 / 轻微偏差本地微调倍速 / 落后太多（连续两次 + 5 秒冷却）才 seek
       var target = Math.max(0, filmPosMs(r, Date.now())) / 1000;
-      if (Math.abs(v.currentTime - target) > 2.5) { try { v.currentTime = target; } catch (e) { } }
+      var d = target - v.currentTime;
+      var baseRate = Math.min(3, Math.max(0.25, r.speed || 1));
+      var nowT = Date.now();
+      if (v.readyState < 3 || S.partnerBufferingAt && nowT - S.partnerBufferingAt < 8000) {
+        // 自己在缓冲 / 对方在缓冲：什么都别做，别互相拖累
+      } else if (Math.abs(d) < 0.4) {
+        S.filmDriftBad = 0;
+        if (Math.abs((v.playbackRate || 1) - baseRate) > 0.01) { try { v.playbackRate = baseRate; } catch (e) { } }
+      } else if (Math.abs(d) < 2.5) {
+        var k = Math.max(-0.08, Math.min(0.08, d / 2));
+        try { v.playbackRate = Math.max(0.25, Math.min(3, baseRate * (1 + k))); } catch (e) { }
+      } else {
+        S.filmDriftBad = (S.filmDriftBad || 0) + 1;
+        if (S.filmDriftBad >= 2 && nowT - (S.filmLastSeekAt || 0) > 5000) {
+          S.filmDriftBad = 0;
+          S.filmLastSeekAt = nowT;
+          try { v.currentTime = target; } catch (e) { }
+        }
+      }
       if (v.paused) { var pr = v.play(); if (pr && pr.catch) pr.catch(function () { }); }
     }
     if (r.kind === 'local') {

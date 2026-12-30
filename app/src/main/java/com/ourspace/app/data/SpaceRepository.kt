@@ -644,15 +644,16 @@ class SpaceRepository(app: Application) {
     /** ExoPlayer 的数据源线程调用：阻塞直到对应分片到达 */
     fun streamReadAt(streamId: String, offset: Long, want: Int): ByteArray? {
         var calls = 0
-        return streamStore.readAt(streamId, offset, want, 30_000) { idx ->
+        // 等分片超时 30s → 8s：丢包时宁可让播放器重试，也不要「卡住 30 秒」像死机
+        return streamStore.readAt(streamId, offset, want, 8_000) { idx ->
             val now = System.currentTimeMillis()
             val last = streamNeedAt[idx] ?: 0L
-            if (now - last > 550) {
+            if (now - last > 400) {
                 streamNeedAt[idx] = now
                 if (::sync.isInitialized) {
                     sync.sendRoom("lvneed", extra = "$streamId:$idx")
-                    // 每几次顺便请求一段连续范围，减少往返
-                    if (calls % 3 == 0) sync.sendRoom("lvmiss", extra = "$streamId:$idx:${idx + 14}")
+                    // 每次都顺手要一段连续范围（idx..idx+10），少一次往返就少一次卡
+                    if (calls % 2 == 0) sync.sendRoom("lvmiss", extra = "$streamId:$idx:${idx + 10}")
                 }
             }
             calls++

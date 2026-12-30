@@ -815,9 +815,13 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                 baseDataSource.createDataSource()
             }
         }
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(1500, 8000, 800, 1500)
-            .build()
+        // 缓冲分档：直链 / 本地文件网络可控，给大一点；实时同看是弱网边播边传，给小一点更跟手
+        val live = room.kind == "local" && room.videoId.startsWith(LiveConst.PREFIX)
+        val loadControl = if (live) {
+            DefaultLoadControl.Builder().setBufferDurationsMs(2500, 15000, 1500, 3000).build()
+        } else {
+            DefaultLoadControl.Builder().setBufferDurationsMs(5000, 30000, 2500, 5000).build()
+        }
         ExoPlayer.Builder(ctx)
             .setMediaSourceFactory(DefaultMediaSourceFactory(routedFactory))
             .setLoadControl(loadControl)
@@ -1018,11 +1022,10 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
         }
         val target = repo.currentFilmPosMs().coerceAtLeast(0)
         val diff = kotlin.math.abs(exo.currentPosition - target)
-        if (diff > 400) {
-            try {
-                exo.seekTo(target)
-            } catch (e: Exception) {
-            }
+        // 只有「我自己操作的」或「明显是拖动（差 6 秒以上）」才立刻硬拽；
+        // 自动对齐交给上面 500ms 的三层纠偏（否则对方每几秒重发一次状态就会抖一下）
+        if (diff > 400 && (room.actor == myId || diff > 6000)) {
+            runCatching { exo.seekTo(target) }
         }
         try {
             exo.setPlaybackSpeed(room.speed.coerceIn(0.25f, 3f))
@@ -1038,22 +1041,46 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
         }
     }
 
-    // 进度轮询 + 漂移校准
+    // 进度轮询 + 漂移校准（三层：对齐不动 / 轻微偏差本地调速 / 落后太多才 seek，且要连续两次 + 5 秒冷却）
+    // 以前是「每 500ms 只要差 >1.5s 就 seek」→ 弱网下越 seek 越缓冲、永远在卡
+    var driftBadCount by remember { mutableStateOf(0) }
+    var lastDriftSeekAt by remember { mutableStateOf(0L) }
     LaunchedEffect(room.active, room.playing, room.actor) {
         if (!room.active) return@LaunchedEffect
-        while (room.active) {
+        while (repo.state.value.filmRoom.active) {
+            val cur = repo.state.value.filmRoom
             posMs = exo.currentPosition.coerceAtLeast(0)
-            durMs = exo.duration.takeIf { it > 0 } ?: 0
+            durMs = exo.duration.takeIf { it in 1..(24L * 3600_000L) } ?: durMs
             // 主线程快照：实时同看的发送端在后台线程只读这个快照（ExoPlayer 不允许跨线程访问）
             repo.livePlayback = LivePlayback(posMs, durMs, exo.isPlaying)
-            if (room.playing && room.actor != myId && exo.playbackState == Player.STATE_READY) {
+            val baseSpeed = cur.speed.coerceIn(0.25f, 3f)
+            val ready = exo.playbackState == Player.STATE_READY
+            if (cur.playing && cur.actor != myId && ready && !buffering && !partnerBufferingNow) {
                 val target = repo.currentFilmPosMs()
-                if (kotlin.math.abs(posMs - target) > 1500) {
-                    try {
-                        exo.seekTo(target)
-                    } catch (e: Exception) {
+                val d = target - posMs
+                val ad = kotlin.math.abs(d)
+                when {
+                    ad < 400 -> {
+                        driftBadCount = 0
+                        if (exo.playbackParameters.speed != baseSpeed) runCatching { exo.setPlaybackSpeed(baseSpeed) }
+                    }
+                    ad < 2500 -> {
+                        // 轻微落后/超前：本地临时调一点点速度追（不写 room.speed，不影响对方，也不打断缓冲）
+                        val k = (d / 2000f).coerceIn(-0.08f, 0.08f)
+                        runCatching { exo.setPlaybackSpeed((baseSpeed * (1f + k)).coerceIn(0.25f, 3f)) }
+                    }
+                    else -> {
+                        driftBadCount++
+                        val now = System.currentTimeMillis()
+                        if (driftBadCount >= 2 && now - lastDriftSeekAt > 5000) {
+                            driftBadCount = 0
+                            lastDriftSeekAt = now
+                            runCatching { exo.seekTo(target) }
+                        }
                     }
                 }
+            } else if (ready && exo.playbackParameters.speed != baseSpeed) {
+                runCatching { exo.setPlaybackSpeed(baseSpeed) }
             }
             delay(500)
         }
