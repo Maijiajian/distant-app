@@ -250,10 +250,19 @@ object GitHubCloud {
     suspend fun checkLatestRelease(repoStr: String, token: String): Result<UpdateInfo?> {
         if (repoStr.isBlank()) return Result.Fail("请先填写 GitHub 仓库（用户名/仓库名）")
         // 1) 先读 Pages/CDN 上的 latest.json：国内网络基本都能连，省事又不会触发 GitHub API 限流
-        fetchManifest()?.let { info ->
-            return if (compareVersions(info.version, BuildConfig.VERSION_NAME) > 0) Result.Ok(info) else Result.Ok(null)
+        val fromManifest = fetchManifest()
+        if (fromManifest != null && compareVersions(fromManifest.version, BuildConfig.VERSION_NAME) > 0) {
+            return Result.Ok(fromManifest)
         }
-        // 2) 回退到 GitHub API（有 Token 时更稳，额度也更高）
+        // 2) 清单里没看到更新的版本时，再问一次 GitHub Release
+        // （Pages/CDN 可能滞后，任何单一来源过期都不能就此下结论「已是最新」）
+        val fromApi = checkReleaseApi(repoStr, token)
+        if (fromApi is Result.Ok && fromApi.value != null) return fromApi
+        // 清单能读到、Release 又查不到（比如没填仓库/被限流）→ 以清单为准
+        return if (fromManifest != null) Result.Ok(null) else fromApi
+    }
+
+    private suspend fun checkReleaseApi(repoStr: String, token: String): Result<UpdateInfo?> {
         val req = Request.Builder().url("https://api.github.com/repos/${repoStr.trim()}/releases/latest")
             .auth(token).header("User-Agent", UA).header("Accept", "application/vnd.github+json").build()
         val r = exec(req)
