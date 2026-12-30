@@ -1,4 +1,4 @@
-﻿package com.ourspace.app.ui.screens
+package com.ourspace.app.ui.screens
 
 import androidx.compose.foundation.layout.heightIn
 import com.ourspace.app.R
@@ -126,6 +126,7 @@ import com.ourspace.app.sync.LiveConst
 import com.ourspace.app.sync.LivePlayback
 import com.ourspace.app.sync.LiveStreamDataSource
 import com.ourspace.app.ui.components.AvatarView
+import com.ourspace.app.ui.components.CallOverlay
 import com.ourspace.app.ui.components.CuteBackground
 import com.ourspace.app.ui.components.CuteButton
 import com.ourspace.app.ui.components.CuteDialog
@@ -801,6 +802,18 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
     var dmText by remember { mutableStateOf("") }
     var pokeTrigger by remember { mutableStateOf(0) }
     var showPoke by remember { mutableStateOf(false) }
+
+    // 视频通话（WebRTC）：默认不采集，用户点了才申请权限
+    val callState by repo.call.state.collectAsState()
+    val camPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) repo.call.setCam(true) else repo.toasts.tryEmit("没有摄像头权限，打不开视频")
+    }
+    val micPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) repo.call.setMic(true) else repo.toasts.tryEmit("没有麦克风权限，打不开语音")
+    }
+    DisposableEffect(Unit) {
+        onDispose { runCatching { repo.call.hangUp() } }
+    }
 
     val isLive = room.kind == "local" && room.videoId.startsWith(LiveConst.PREFIX)
     val isLiveOwner = isLive && room.videoOwner == myId
@@ -1490,6 +1503,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
 
     CuteBackground {
         HeartsOverlay(trigger = pokeTrigger, modifier = Modifier.fillMaxSize())
+        CallOverlay(repo)
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
             // 顶部
             Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1630,6 +1644,22 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                     }
                     Box(Modifier.clip(RoundedCornerShape(50)).clickable { repo.refreshSync() }) { PillTag("🔄 刷新", c.sub) }
                     Box(Modifier.clip(RoundedCornerShape(50)).clickable { applyFullscreen(true) }) { PillTag("全屏横屏", c.accent) }
+                    // 视频通话：摄像头 / 麦克风默认关，点了才申请权限
+                    Box(Modifier.clip(RoundedCornerShape(50)).clickable {
+                        when {
+                            !callState.camOn -> camPermLauncher.launch(android.Manifest.permission.CAMERA)
+                            else -> repo.call.setCam(false)
+                        }
+                    }) { PillTag(if (callState.camOn) "📷 摄像头 开" else "📷 摄像头", c.primary, filled = callState.camOn) }
+                    Box(Modifier.clip(RoundedCornerShape(50)).clickable {
+                        when {
+                            !callState.micOn -> micPermLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+                            else -> repo.call.setMic(false)
+                        }
+                    }) { PillTag(if (callState.micOn) "🎙 麦克风 开" else "🎙 麦克风", c.secondary, filled = callState.micOn) }
+                    if (callState.active) {
+                        Box(Modifier.clip(RoundedCornerShape(50)).clickable { repo.call.hangUp() }) { PillTag("⛔ 挂断", c.accent) }
+                    }
                     Spacer(Modifier.weight(1f))
                     if (room.kind == "bili") {
                         Box(Modifier.clip(RoundedCornerShape(50)).clickable { loadedKey = ""; biliRetry++ }) {

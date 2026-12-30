@@ -107,6 +107,7 @@ fun UsScreen(repo: SpaceRepository, onOpenChat: () -> Unit, onOpenInvite: () -> 
     var brokerTmp by remember { mutableStateOf("") }
     var previewPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var showCloud by remember { mutableStateOf(false) }
+    var showWidgetCenter by remember { mutableStateOf(false) }
     var showAdmin by remember { mutableStateOf(false) }
     val uiTick by repo.uiTick.collectAsState()
 
@@ -469,6 +470,20 @@ fun UsScreen(repo: SpaceRepository, onOpenChat: () -> Unit, onOpenInvite: () -> 
                 }
             }
 
+            // ---- 桌面小组件（Widget Center）----
+            Spacer(Modifier.height(12.dp))
+            GlassCard(Modifier.fillMaxWidth()) {
+                Column {
+                    SectionTitle("桌面小组件", "🧩")
+                    Text(
+                        "把 OurSpace 放到手机桌面：纪念日天数、下次见面倒计时、双方电量、异地距离、天气、以及摸头 / 爱心 / 抱抱 / 想你了这些轻互动。",
+                        color = c.sub, fontSize = 11.sp, lineHeight = 17.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    CuteButton("打开小组件中心（预览 / 添加到桌面）", { showWidgetCenter = true }, icon = "🧩", gradient = false, small = true)
+                }
+            }
+
             // ---- 账号（OS-XXXXXX）：换手机 / 清缓存 / 电脑网页登录都靠它 ----
             Spacer(Modifier.height(12.dp))
             AccountCard(repo, onUpgrade = {
@@ -636,6 +651,9 @@ fun UsScreen(repo: SpaceRepository, onOpenChat: () -> Unit, onOpenInvite: () -> 
     }
     if (showCloud) {
         CloudPanelDialog(repo) { showCloud = false; repo.touchUi() }
+    }
+    if (showWidgetCenter) {
+        WidgetCenterScreen(repo) { showWidgetCenter = false; repo.touchUi() }
     }
     if (showAdmin) {
         AdminConsoleDialog(repo) { showAdmin = false; repo.touchUi() }

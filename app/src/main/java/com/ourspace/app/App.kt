@@ -18,9 +18,18 @@ class App : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         installCrashLogger()
         repo = SpaceRepository(this)
         repo.init()
+    }
+
+    /** 桌面小组件等场景要用仓库，但可能在 init 完成前被调用 */
+    fun repoOrNull(): SpaceRepository? = if (::repo.isInitialized) repo else null
+
+    companion object {
+        @Volatile
+        var instance: App? = null
     }
 
     /**

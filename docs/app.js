@@ -6,7 +6,7 @@
   'use strict';
   var C = globalThis.OSCore;
   // 网页版版本号：和 Android 包版本同步递增，用来确认自己打开的是不是最新版
-  var APP_VER = '1.3.17';
+  var APP_VER = '1.3.18';
   var $app = document.getElementById('app');
   var $toasts = document.getElementById('toasts');
   var $hearts = document.getElementById('hearts');
@@ -437,10 +437,20 @@
     var p = profileOf(S.id.userId) || myProfile();
     var obj = {
       userId: S.id.userId, online: !!online, status: p.status || 'online', statusText: p.statusText || '',
-      tz: C.tzId(), city: S.city || p.city || '', ts: ts || Date.now()
+      tz: C.tzId(), city: S.city || p.city || '', ts: ts || Date.now(),
+      battery: S.battery ? Math.round(S.battery.level * 100) : -1, charging: S.battery ? !!S.battery.charging : false
     };
     return C.aesEnc(spaceKey(), C.utf8(JSON.stringify(obj)), 'presence');
   }
+  try {
+    if (navigator.getBattery) {
+      navigator.getBattery().then(function (b) {
+        S.battery = b;
+        b.addEventListener('levelchange', function () { publishPresence(true); });
+        b.addEventListener('chargingchange', function () { publishPresence(true); });
+      }).catch(function () { });
+    }
+  } catch (e) { }
   async function publishPresence(online, ts) {
     if (!S.space || !S.mqtt) return;
     try {
@@ -590,7 +600,277 @@
       case 'joined':
         toast('💗 ' + name + ' 来一起看啦');
         break;
+      case 'touch':
+        onTouchReceived(m.text || 'heart', name);
+        break;
+      case 'rtc_offer':
+      case 'rtc_answer':
+      case 'rtc_ice':
+      case 'rtc_bye':
+        onRtcSignal(m.type, m.text || '');
+        break;
     }
+  }
+
+  /* ============================================================
+   *  视频通话（WebRTC，信令走现有加密房间通道）
+   * ============================================================ */
+  var CALL = {
+    pc: null, local: null, remote: null, cam: false, mic: false, front: true,
+    conn: '', err: '', pendingIce: [], remoteSet: false, active: false,
+    pip: null, minimized: false, x: null, y: null, showSelf: true, selfNode: null, videoNode: null,
+    audioUnlocked: false, movieVol: 1, touchBarShown: false
+  };
+  var RTC_ICE = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun.qq.com:3478' },
+    { urls: 'stun:stun.miwifi.com:3478' }
+  ];
+  function rtcSupported() {
+    return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && globalThis.RTCPeerConnection);
+  }
+  function touchLabel(kind) {
+    var map = { headpat: '摸摸头', heart: '爱心', hug: '抱抱', poke: '戳一戳', miss: '想你了' };
+    return map[kind] || (kind && kind.length <= 12 ? kind : '互动');
+  }
+  function onTouchReceived(kind, name) {
+    S.lastTouch = { kind: kind, from: name || 'TA', ts: Date.now() };
+    toast('💞 ' + (name || 'TA') + ' 给你' + touchLabel(kind), 2600);
+    if (kind === 'heart' || kind === 'miss') hearts(8);
+  }
+  function sendTouch(kind) {
+    if (!S.space) return;
+    sendRoom('touch', kind || 'heart');
+    toast('已' + touchLabel(kind || 'heart') + ' 💗', 1600);
+  }
+  function callEnsurePc() {
+    if (!rtcSupported()) { CALL.err = '这个浏览器不支持视频通话（请用 Chrome / Edge / Safari 新版）'; return null; }
+    if (CALL.pc) return CALL.pc;
+    var pc = new RTCPeerConnection({ iceServers: RTC_ICE });
+    CALL.pc = pc;
+    pc.onicecandidate = function (e) {
+      if (e.candidate) sendRoom('rtc_ice', JSON.stringify(e.candidate));
+    };
+    pc.oniceconnectionstatechange = function () {
+      var st = pc.iceConnectionState;
+      CALL.conn = st === 'connected' || st === 'completed' ? 'connected'
+        : st === 'disconnected' ? 'reconnecting' : st === 'failed' ? 'failed'
+        : st === 'checking' ? 'connecting' : CALL.conn;
+      callRenderUi();
+    };
+    pc.ontrack = function (ev) {
+      var stream = (ev.streams && ev.streams[0]) || new MediaStream([ev.track]);
+      CALL.remote = stream;
+      CALL.active = true;
+      callBuildPip();
+      if (CALL.videoNode) { try { CALL.videoNode.srcObject = stream; CALL.videoNode.play().catch(function () { }); } catch (e) { } }
+      var hasVideo = stream.getVideoTracks().length > 0;
+      CALL.remoteCam = hasVideo;
+      callRenderUi();
+      scheduleRender();
+    };
+    return pc;
+  }
+  async function callGetMedia(cam, mic) {
+    var audio = mic ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true } : false;
+    var video = cam ? { facingMode: CALL.front ? 'user' : 'environment', width: { ideal: 640 }, height: { ideal: 480 } } : false;
+    if (!audio && !video) return null;
+    return await navigator.mediaDevices.getUserMedia({ audio: audio, video: video });
+  }
+  function callStopLocalTracks(kind) {
+    if (!CALL.local) return;
+    CALL.local.getTracks().forEach(function (t) {
+      if (!kind || t.kind === kind) { try { t.stop(); } catch (e) { } CALL.local.removeTrack(t); }
+    });
+  }
+  async function callSetCam(on) {
+    if (on && !rtcSupported()) { CALL.err = '这个浏览器不支持视频通话'; callRenderUi(); return; }
+    try {
+      if (on) {
+        var s = await callGetMedia(true, false);
+        if (!s) return;
+        var pc = callEnsurePc();
+        CALL.local = CALL.local || new MediaStream();
+        s.getTracks().forEach(function (t) { CALL.local.addTrack(t); pc.addTrack(t, CALL.local); });
+        CALL.cam = true; CALL.active = true; CALL.err = '';
+        callBuildPip();
+        await callRenegotiate();
+      } else {
+        var pc2 = CALL.pc;
+        if (CALL.local) {
+          CALL.local.getVideoTracks().forEach(function (t) { try { pc2 && pc2.removeTrack(t.sender); } catch (e) { } t.stop(); CALL.local.removeTrack(t); });
+        }
+        CALL.cam = false;
+        if (!CALL.mic) await callNegotiateOrEnd(); else await callRenegotiate();
+      }
+    } catch (e) {
+      CALL.cam = false;
+      CALL.err = '摄像头打开失败：' + (e && (e.name === 'NotAllowedError' ? '你拒绝了摄像头权限' : e.message)) || '未知错误';
+    }
+    callRenderUi(); scheduleRender();
+  }
+  async function callSetMic(on) {
+    try {
+      if (on) {
+        var s = await callGetMedia(false, true);
+        if (!s) return;
+        var pc = callEnsurePc();
+        CALL.local = CALL.local || new MediaStream();
+        s.getTracks().forEach(function (t) { CALL.local.addTrack(t); pc.addTrack(t, CALL.local); });
+        CALL.mic = true; CALL.active = true; CALL.err = '';
+        callBuildPip();
+        await callRenegotiate();
+      } else {
+        if (CALL.local) {
+          CALL.local.getAudioTracks().forEach(function (t) { try { CALL.pc && CALL.pc.removeTrack(t.sender); } catch (e) { } t.stop(); CALL.local.removeTrack(t); });
+        }
+        CALL.mic = false;
+        if (!CALL.cam) await callNegotiateOrEnd(); else await callRenegotiate();
+      }
+    } catch (e) {
+      CALL.mic = false;
+      CALL.err = '麦克风打开失败：' + (e && e.name === 'NotAllowedError' ? '你拒绝了麦克风权限' : e.message) || '未知错误';
+    }
+    callRenderUi(); scheduleRender();
+  }
+  async function callSwitchCamera() {
+    if (!CALL.cam) return;
+    CALL.front = !CALL.front;
+    await callSetCam(false);
+    await callSetCam(true);
+    toast(CALL.front ? '已切到前置摄像头' : '已切到后置摄像头', 1600);
+  }
+  async function callRenegotiate() {
+    var pc = CALL.pc;
+    if (!pc) return;
+    try {
+      var offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      sendRoom('rtc_offer', JSON.stringify({ type: 'offer', sdp: offer.sdp }));
+    } catch (e) { CALL.err = '通话连接失败：' + (e.message || ''); callRenderUi(); }
+  }
+  async function callNegotiateOrEnd() {
+    if (CALL.cam || CALL.mic) return;
+    callHangUp(false);
+  }
+  async function onRtcSignal(type, text) {
+    var data = null;
+    try { data = JSON.parse(text); } catch (e) { data = null; }
+    if (type === 'rtc_bye') { callRemoteHungUp(); return; }
+    if (!rtcSupported()) return;
+    var pc = callEnsurePc();
+    if (!pc) return;
+    try {
+      if (type === 'rtc_offer') {
+        CALL.active = true;
+        await pc.setRemoteDescription({ type: 'offer', sdp: data && data.sdp });
+        CALL.remoteSet = true;
+        callFlushIce();
+        var ans = await pc.createAnswer();
+        await pc.setLocalDescription(ans);
+        sendRoom('rtc_answer', JSON.stringify({ type: 'answer', sdp: ans.sdp }));
+        callBuildPip();
+        callRenderUi();
+      } else if (type === 'rtc_answer') {
+        await pc.setRemoteDescription({ type: 'answer', sdp: data && data.sdp });
+        CALL.remoteSet = true;
+        callFlushIce();
+      } else if (type === 'rtc_ice') {
+        if (!CALL.remoteSet) CALL.pendingIce.push(data);
+        else await pc.addIceCandidate(data);
+      }
+    } catch (e) { CALL.err = '接听失败：' + (e.message || ''); callRenderUi(); }
+  }
+  function callFlushIce() {
+    var list = CALL.pendingIce.splice(0);
+    list.forEach(function (c) { try { CALL.pc && CALL.pc.addIceCandidate(c); } catch (e) { } });
+  }
+  function callRemoteHungUp() {
+    var had = CALL.cam || CALL.mic || CALL.active;
+    callTeardown();
+    if (had) toast('📴 对方的视频通话已结束', 2600);
+    scheduleRender();
+  }
+  function callHangUp(notify) {
+    if (notify !== false) sendRoom('rtc_bye', '');
+    callTeardown();
+    scheduleRender();
+  }
+  function callTeardown() {
+    try { CALL.local && CALL.local.getTracks().forEach(function (t) { t.stop(); }); } catch (e) { }
+    try { CALL.pc && CALL.pc.close(); } catch (e) { }
+    CALL.local = null; CALL.remote = null; CALL.pc = null; CALL.cam = false; CALL.mic = false;
+    CALL.active = false; CALL.conn = ''; CALL.remoteSet = false; CALL.pendingIce = [];
+    CALL.remoteCam = false;
+    if (CALL.pip && CALL.pip.parentNode) CALL.pip.parentNode.removeChild(CALL.pip);
+    CALL.pip = null;
+  }
+  function callBuildPip() {
+    if (!CALL.active || !CALL.local && !CALL.remote) return;
+    if (CALL.pip) return;
+    var d = document.createElement('div');
+    d.className = 'call-pip';
+    d.id = 'callPip';
+    d.innerHTML = '<div class="cp-main"><video id="callRemote" autoplay playsinline muted="false"></video>' +
+      '<div class="cp-avatar" id="callAvatar" style="display:none"><div class="cp-ava" id="callAvaEmoji"></div><div class="cp-name" id="callAvaName"></div><div class="cp-state" id="callAvaState"></div></div>' +
+      '<video id="callSelf" class="cp-self" autoplay playsinline muted></video></div>' +
+      '<div class="cp-bar" id="callBar">' +
+      '<button data-act="call-cam" id="callCamBtn">📷</button>' +
+      '<button data-act="call-mic" id="callMicBtn">🎙</button>' +
+      '<button data-act="call-switch" id="callSwBtn">🔄</button>' +
+      '<button data-act="call-min" id="callMinBtn">➖</button>' +
+      '<button data-act="call-hangup" id="callHangBtn">⛔</button></div>' +
+      '<div class="cp-msg" id="callMsg"></div>';
+    document.body.appendChild(d);
+    CALL.pip = d;
+    CALL.videoNode = d.querySelector('#callRemote');
+    CALL.selfNode = d.querySelector('#callSelf');
+    if (CALL.remote) { try { CALL.videoNode.srcObject = CALL.remote; CALL.videoNode.play().catch(function () { }); } catch (e) { } }
+    if (CALL.local) { try { CALL.selfNode.srcObject = CALL.local; CALL.selfNode.play().catch(function () { }); } catch (e) { } }
+    // 拖动
+    var dragging = false, sx = 0, sy = 0, ox = 0, oy = 0;
+    d.querySelector('.cp-main').addEventListener('pointerdown', function (e) {
+      if (e.target && e.target.tagName === 'BUTTON') return;
+      dragging = true; sx = e.clientX; sy = e.clientY;
+      var r = d.getBoundingClientRect(); ox = r.left; oy = r.top;
+      try { d.setPointerCapture(e.pointerId); } catch (err) { }
+    });
+    d.addEventListener('pointermove', function (e) {
+      if (!dragging) return;
+      var w = d.offsetWidth, h = d.offsetHeight;
+      var nx = Math.max(0, Math.min(window.innerWidth - w, ox + (e.clientX - sx)));
+      var ny = Math.max(0, Math.min(window.innerHeight - h, oy + (e.clientY - sy)));
+      d.style.left = nx + 'px'; d.style.top = ny + 'px'; d.style.right = 'auto'; d.style.bottom = 'auto';
+    });
+    d.addEventListener('pointerup', function () { dragging = false; });
+    callRenderUi();
+  }
+  function callRenderUi() {
+    if (!CALL.pip) return;
+    var camBtn = CALL.pip.querySelector('#callCamBtn');
+    var micBtn = CALL.pip.querySelector('#callMicBtn');
+    var swBtn = CALL.pip.querySelector('#callSwBtn');
+    var msg = CALL.pip.querySelector('#callMsg');
+    var ava = CALL.pip.querySelector('#callAvatar');
+    var v = CALL.pip.querySelector('#callRemote');
+    var self = CALL.pip.querySelector('#callSelf');
+    if (camBtn) camBtn.className = CALL.cam ? 'on' : '';
+    if (micBtn) micBtn.className = CALL.mic ? 'on' : '';
+    if (swBtn) swBtn.style.display = CALL.cam ? '' : 'none';
+    var showVideo = !!(CALL.remote && CALL.remote.getVideoTracks && CALL.remote.getVideoTracks().length);
+    if (ava) ava.style.display = showVideo ? 'none' : '';
+    if (v) v.style.display = showVideo ? '' : 'none';
+    if (self) self.style.display = CALL.cam ? '' : 'none';
+    if (!showVideo && ava) {
+      var p = partnerProfile();
+      var av = p && p.avatar;
+      var emoji = (C.AVATAR_EMOJI && C.AVATAR_EMOJI[av]) || '🐱';
+      CALL.pip.querySelector('#callAvaEmoji').textContent = av && av.indexOf('p:') === 0 ? '💗' : emoji;
+      CALL.pip.querySelector('#callAvaName').textContent = (p && p.nickname) || 'TA';
+      CALL.pip.querySelector('#callAvaState').textContent = CALL.conn === 'connected' ? (CALL.remote ? '语音通话中' : '等你打开摄像头') : '连接中…';
+    }
+    if (msg) msg.textContent = CALL.err || (CALL.conn === 'connected' ? '已连接' : CALL.conn === 'connecting' ? '连接中…' : CALL.conn === 'reconnecting' ? '重连中…' : CALL.conn === 'failed' ? '连接失败' : '等待对方…');
+    if (CALL.pip) CALL.pip.classList.toggle('min', !!CALL.minimized);
   }
 
   /* ---------- 照片分片 ---------- */
@@ -2067,6 +2347,7 @@
     filmOp(function (b) { return Object.assign({}, b, { active: false, playing: false, posMs: 0, finishedBy: S.id.userId }); }, true);
     S.cinemaFull = false; S.keepNode = null; S.keepNodeKey = ''; S.filmErr = '';
     if (S.hls) { try { S.hls.destroy(); } catch (e) { } S.hls = null; }
+    if (CALL.active) callHangUp(true);
     if (S.localVideo && r.videoId === S.localVideo.id) {
       try { URL.revokeObjectURL(S.localVideo.url); } catch (e) { }
       delete S.vidSent[r.videoId];
@@ -2665,6 +2946,11 @@
       return '<div class="q" data-act="' + q[3] + '"' + (q[4] ? ' data-arg="' + q[4] + '"' : '') + '>' +
         '<div class="ic">' + q[0] + '</div><div class="nm">' + q[1] + '</div><div class="ds">' + esc(q[2]) + '</div></div>';
     }).join('') + '</div>';
+    h += '<div class="row wrap mt6" style="justify-content:center">' +
+      '<button class="chip tap" data-act="send-touch" data-arg="headpat">摸摸头</button>' +
+      '<button class="chip tap" data-act="send-touch" data-arg="hug">抱抱</button>' +
+      '<button class="chip tap" data-act="send-touch" data-arg="heart">爱心</button>' +
+      '</div>';
     if (msgs.length) {
       h += '<div class="card click" data-act="open-chat"><div class="sec">💬 最近的话 <span class="grow"></span><span class="small">查看全部 ›</span></div>' +
         msgs.map(function (m) {
@@ -2903,7 +3189,12 @@
       '<div class="row wrap mt10" style="justify-content:center">' +
       '<button class="btn sm ghost" data-act="poke">💗 想你</button>' +
       '<button class="btn sm ghost" data-act="hard-refresh">🔄 刷新页面</button>' +
-      '<button class="btn sm ghost" data-act="film-leave">结束观影</button></div>';
+      '<button class="btn sm ghost" data-act="film-leave">结束观影</button></div>' +
+      '<div class="row wrap mt6" style="justify-content:center">' +
+      '<button class="btn sm ghost" data-act="call-cam">📷 摄像头</button>' +
+      '<button class="btn sm ghost" data-act="call-mic">🎙 麦克风</button>' +
+      (CALL.active ? '<button class="btn sm" data-act="call-hangup">⛔ 挂断通话</button>' : '') +
+      '</div>';
   }
   function cinemaFullHtml() {
     var r = S.state.filmRoom;
@@ -2928,6 +3219,11 @@
       '</div>' +
       '<div class="dm-bar mt10"><input id="filmChatInputFs" placeholder="写句话，飘成弹幕上屏…" value="' + esc(S.filmDraft || '') + '" maxlength="40">' +
       '<button class="btn sm" data-act="send-danmaku">发弹幕</button></div>' +
+      '<div class="row wrap mt6" style="justify-content:center">' +
+      '<button class="btn sm ghost" data-act="call-cam">📷 摄像头</button>' +
+      '<button class="btn sm ghost" data-act="call-mic">🎙 麦克风</button>' +
+      (CALL.active ? '<button class="btn sm" data-act="call-hangup">⛔ 挂断</button>' : '') +
+      '</div>' +
       '</div></div>' +
       '<div class="small" id="filmStatus" style="display:none"></div>' +
       '<div class="small" id="bufOverlay" style="display:none"></div>' +
@@ -3519,6 +3815,12 @@
       case 'film-start-bili': filmStartBiliFromInput(); break;
       case 'film-leave': filmLeave(); break;
     case 'film-replay': filmReplay(); break;
+    case 'call-cam': callSetCam(!CALL.cam); break;
+    case 'call-mic': callSetMic(!CALL.mic); break;
+    case 'call-switch': callSwitchCamera(); break;
+    case 'call-min': CALL.minimized = !CALL.minimized; callRenderUi(); break;
+    case 'call-hangup': callHangUp(true); break;
+    case 'send-touch': sendTouch(arg); break;
       case 'film-card': openFilmCard(arg); break;
       case 'film-card-save': {
         if (!S.filmCardUrl) break;

@@ -545,3 +545,19 @@ input, textarea, select { scroll-margin: 90px; }
 
 /* 账号卡片的账号显示 */
 .acct-no { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 20px; font-weight: 800; color: #7BD8FF; letter-spacing: 1px; }
+
+/* 视频通话悬浮窗（PiP） */
+.call-pip { position: fixed; right: 12px; bottom: 96px; width: 132px; z-index: 90; border-radius: 16px; background: rgba(16, 22, 56, .92); border: 1.5px solid rgba(123, 216, 255, .5); box-shadow: 0 12px 32px rgba(0, 0, 0, .5); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); overflow: hidden; touch-action: none; }
+.call-pip.min { width: 56px; height: 56px; border-radius: 50%; }
+.call-pip.min .cp-main, .call-pip.min .cp-bar, .call-pip.min .cp-msg { display: none; }
+.call-pip .cp-main { position: relative; width: 100%; height: 100px; background: #10163a; }
+.call-pip .cp-main video { width: 100%; height: 100%; object-fit: cover; background: #000; }
+.call-pip .cp-self { position: absolute; right: 4px; bottom: 4px; width: 40px !important; height: 34px !important; border-radius: 8px; border: 1px solid rgba(255, 255, 255, .4); object-fit: cover; }
+.call-pip .cp-avatar { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
+.call-pip .cp-ava { width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; font-size: 22px; background: rgba(167, 139, 250, .25); border: 2px solid rgba(123, 216, 255, .7); }
+.call-pip .cp-name { font-size: 10px; color: #EAF1FF; font-weight: 800; }
+.call-pip .cp-state { font-size: 9px; color: #9AA6DC; }
+.call-pip .cp-bar { display: flex; justify-content: space-around; padding: 4px 2px; }
+.call-pip .cp-bar button { background: rgba(255, 255, 255, .12); border: 0; color: #EAF1FF; font-size: 12px; border-radius: 50%; width: 24px; height: 24px; line-height: 24px; padding: 0; cursor: pointer; }
+.call-pip .cp-bar button.on { background: rgba(123, 216, 255, .35); }
+.call-pip .cp-msg { font-size: 9px; color: #9AA6DC; text-align: center; padding: 0 4px 4px; }

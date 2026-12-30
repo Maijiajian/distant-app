@@ -219,7 +219,10 @@ data class Presence(
     val statusText: String = "",
     val tz: String = "",
     val city: String = "",
-    val ts: Long = 0
+    val ts: Long = 0,
+    /** 手机电量（0-100），-1 表示这台设备没上报（网页/旧版） */
+    val battery: Int = -1,
+    val charging: Boolean = false
 )
 
 /** 绑定握手：加入方发出的请求（仅在邀请码派生的主题上短暂出现） */

@@ -1,0 +1,285 @@
+package com.ourspace.app.ui.screens
+
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ourspace.app.core.Dates
+import com.ourspace.app.data.SpaceRepository
+import com.ourspace.app.ui.components.AvatarView
+import com.ourspace.app.ui.components.CuteBackground
+import com.ourspace.app.ui.components.CuteButton
+import com.ourspace.app.ui.components.GlassCard
+import com.ourspace.app.ui.components.PillTag
+import com.ourspace.app.ui.components.ScreenHeader
+import com.ourspace.app.ui.components.Stickers
+import com.ourspace.app.ui.theme.LocalCute
+import com.ourspace.app.widget.OurSpaceWidgetProvider
+import com.ourspace.app.widget.TouchKinds
+import com.ourspace.app.widget.WidgetData
+
+/**
+ * Widget Center：桌面小组件的管理页（预览 / 内容开关 / 角色 / 添加到桌面 / 刷新状态）。
+ * 这里显示的数据和桌面上真实的组件用的是同一份（WidgetData.snapshot），不是演示数据。
+ */
+@Composable
+fun WidgetCenterScreen(repo: SpaceRepository, onBack: () -> Unit) {
+    val c = LocalCute.current
+    val ctx = LocalContext.current
+    val uiTick by repo.uiTick.collectAsState()
+    val store = repo.store
+    var msg by remember { mutableStateOf("") }
+
+    CuteBackground {
+        Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+            ScreenHeader(title = "桌面小组件", subtitle = "Widget Center · 添加到手机桌面", onBack = onBack)
+
+            val snap = remember(uiTick) { WidgetData.snapshot(ctx) }
+            val hour = WidgetData.hourNow()
+
+            GlassCard(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
+                Column {
+                    Text("预览（真实数据）", color = c.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Spacer(Modifier.height(8.dp))
+                    PreviewSmall(snap, hour, c)
+                    Spacer(Modifier.height(8.dp))
+                    PreviewMedium(snap, hour, c)
+                    Spacer(Modifier.height(8.dp))
+                    PreviewLarge(snap, hour, c)
+                    Spacer(Modifier.height(8.dp))
+                    Text("桌面上的组件会按你摆放的尺寸自动选「小 / 中 / 大」布局。", color = c.sub, fontSize = 11.sp)
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            GlassCard(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
+                Column {
+                    Text("显示内容", color = c.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Spacer(Modifier.height(6.dp))
+                    ToggleRow("天气与温度（最近一次同步）", store.widgetShowWeather) { store.widgetShowWeather = it; repo.touchUi() }
+                    ToggleRow("双方电量", store.widgetShowBattery) { store.widgetShowBattery = it; repo.touchUi() }
+                    ToggleRow("异地距离（双方都授权位置才显示）", store.widgetShowDistance) { store.widgetShowDistance = it; repo.touchUi() }
+                    ToggleRow("最近一次互动", store.widgetShowTouch) { store.widgetShowTouch = it; repo.touchUi() }
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            GlassCard(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
+                Column {
+                    Text("角色", color = c.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Text("桌面组件里显示的角色（跟你账号里的头像分开设置）", color = c.sub, fontSize = 11.sp)
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Stickers.keys.forEach { key ->
+                            val sel = (store.widgetPartnerAvatar.ifBlank { snap.taAvatar }) == key
+                            Box(
+                                Modifier.size(44.dp).clip(RoundedCornerShape(14.dp))
+                                    .background(if (sel) c.primary.copy(alpha = 0.3f) else c.card)
+                                    .border(if (sel) 2.dp else 1.dp, if (sel) c.primary else c.cardBorder, RoundedCornerShape(14.dp))
+                                    .clickable { store.widgetPartnerAvatar = key; repo.touchUi() },
+                                contentAlignment = Alignment.Center
+                            ) { AvatarView(repo, key, size = 34.dp, ring = c.cardBorder) }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            GlassCard(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
+                Column {
+                    Text("添加到手机桌面", color = c.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Text("1. 点下面的按钮（部分手机要先在桌面长按空白处 → 小组件）\n2. 在列表里找到 OurSpace 拖到桌面\n3. 拖边角可以改大小，小 / 中 / 大自动换布局", color = c.sub, fontSize = 12.sp, lineHeight = 19.sp)
+                    Spacer(Modifier.height(10.dp))
+                    CuteButton("添加到桌面", { msg = pinWidget(ctx) }, icon = "📌", modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CuteButton("立即刷新组件", {
+                            OurSpaceWidgetProvider.updateAll(ctx)
+                            repo.touchUi()
+                            msg = "已刷新桌面小组件"
+                        }, gradient = false, small = true)
+                        CuteButton("发个摸头试试", {
+                            repo.sendTouch(TouchKinds.HEADPAT)
+                            msg = "已发送摸头（对方桌面组件会显示）"
+                        }, gradient = false, small = true)
+                    }
+                    val lastAt = remember(uiTick) { store.widgetLastRefreshAt }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "数据同步：" + (if (repo.connState.value == com.ourspace.app.data.ConnState.ONLINE) "实时同步中 ✅" else "离线，先显示最近一次缓存") +
+                            "\n组件最近刷新：" + (if (lastAt > 0) Dates.dateTimeShort(lastAt) else "还没刷新过"),
+                        color = c.sub, fontSize = 11.sp, lineHeight = 17.sp
+                    )
+                    if (msg.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(msg, color = c.accent, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun pinWidget(ctx: Context): String {
+    return try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val mgr = AppWidgetManager.getInstance(ctx)
+            val ok = mgr.requestPinAppWidget(ComponentName(ctx, OurSpaceWidgetProvider::class.java), null, null)
+            if (ok) "已请求添加到桌面（在弹出的窗口里点「添加」）" else "当前桌面不支持一键添加，请长按桌面 → 小组件 → OurSpace"
+        } else "请长按桌面 → 小组件 → OurSpace"
+    } catch (e: Exception) {
+        "请在桌面长按空白处 → 小组件 → OurSpace"
+    }
+}
+
+@Composable
+private fun ToggleRow(text: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    val c = LocalCute.current
+    Row(
+        Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(text, color = c.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        Box(
+            Modifier.width(46.dp).height(24.dp).clip(RoundedCornerShape(50))
+                .background(if (checked) c.primary else c.cardBorder)
+                .padding(2.dp),
+            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart
+        ) {
+            Box(Modifier.size(20.dp).clip(RoundedCornerShape(50)).background(Color.White))
+        }
+    }
+}
+
+private val ICON_OF = mapOf(
+    "bunny" to "🐰", "cat" to "🐱", "bear" to "🐻", "chick" to "🐤", "frog" to "🐸", "fox" to "🦊"
+)
+
+@Composable
+private fun WidgetBg(content: @Composable () -> Unit) {
+    Box(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+            .background(Brush.linearGradient(listOf(Color(0xFF1B2350), Color(0xFF121B44))))
+            .border(1.dp, Color(0x552F3A78), RoundedCornerShape(18.dp))
+            .padding(10.dp)
+    ) { content() }
+}
+
+@Composable
+private fun PreviewSmall(s: com.ourspace.app.widget.WidgetSnapshot, hour: Int, c: com.ourspace.app.ui.theme.CutePalette) {
+    WidgetBg {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(ICON_OF[s.meAvatar].orEmpty() + WidgetData.avatarMood(s.meBattery, s.meCharging, hour), fontSize = 18.sp)
+            Text(
+                s.daysTogether?.let { "在一起 $it 天" } ?: "OurSpace",
+                color = Color(0xFFEAF1FF), fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                textAlign = TextAlign.Center, modifier = Modifier.weight(1f)
+            )
+            Text(ICON_OF[s.taAvatar].orEmpty() + WidgetData.avatarMood(s.taBattery, s.taCharging, hour), fontSize = 18.sp)
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            listOf(WidgetData.countdownText(s.nextMeetDays), s.distanceText).filter { it.isNotBlank() }.joinToString(" · "),
+            color = Color(0xFF9AA6DC), fontSize = 10.sp
+        )
+    }
+}
+
+@Composable
+private fun PreviewMedium(s: com.ourspace.app.widget.WidgetSnapshot, hour: Int, c: com.ourspace.app.ui.theme.CutePalette) {
+    WidgetBg {
+        Column {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(s.spaceName, color = Color(0xFF7BD8FF), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text(WidgetData.clockText(), color = Color(0xFF9AA6DC), fontSize = 10.sp)
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(ICON_OF[s.meAvatar].orEmpty() + WidgetData.avatarMood(s.meBattery, s.meCharging, hour), fontSize = 22.sp)
+                    Text(s.meName, color = Color(0xFF9AA6DC), fontSize = 9.sp)
+                }
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(s.daysTogether?.let { "在一起 $it 天" } ?: "OurSpace", color = Color(0xFFFFD27A), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text(WidgetData.countdownText(s.nextMeetDays), color = Color(0xFFEAF1FF), fontSize = 10.sp)
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(ICON_OF[s.taAvatar].orEmpty() + WidgetData.avatarMood(s.taBattery, s.taCharging, hour), fontSize = 22.sp)
+                    Text(s.taName, color = Color(0xFF9AA6DC), fontSize = 9.sp)
+                }
+            }
+            val line = listOf(s.meCity, s.taCity).filter { it.isNotBlank() }.joinToString(" ↔ ") + (if (s.distanceText.isNotBlank()) " · " + s.distanceText else "")
+            if (line.isNotBlank()) Text(line, color = Color(0xFF9AA6DC), fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
+        }
+    }
+}
+
+@Composable
+private fun PreviewLarge(s: com.ourspace.app.widget.WidgetSnapshot, hour: Int, c: com.ourspace.app.ui.theme.CutePalette) {
+    WidgetBg {
+        Column {
+            PreviewMedium(s, hour, c)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "我 " + WidgetData.batteryText(s.meBattery, s.meCharging) + "    TA " + WidgetData.batteryText(s.taBattery, s.taCharging),
+                color = Color(0xFFEAF1FF), fontSize = 11.sp
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (s.weatherTemp.isNotBlank()) s.weatherEmoji + " " + s.weatherTemp else "天气：还没同步",
+                color = Color(0xFF9AA6DC), fontSize = 10.sp
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(if (s.lastTouch.isNotBlank()) "💞 " + s.lastTouch else "💞 轻触下面按钮互动一下", color = Color(0xFFFFD27A), fontSize = 10.sp)
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf("摸头", "爱心", "抱抱", "想你了", "刷新").forEach { label ->
+                    Box(
+                        Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(Color(0x33FFFFFF))
+                            .padding(vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) { Text(label, color = Color(0xFFEAF1FF), fontSize = 10.sp) }
+                }
+            }
+        }
+    }
+}

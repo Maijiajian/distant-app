@@ -350,6 +350,48 @@ class SpaceRepository(app: Application) {
         }
     }
 
+    // ================= 视频通话（WebRTC，与网页版互通）=================
+
+    val call: com.ourspace.app.sync.CallManager by lazy { com.ourspace.app.sync.CallManager(this) }
+
+    /** 收到对方的桌面组件轻互动（touch 类型） */
+    val touches = MutableSharedFlow<String>(extraBufferCapacity = 16)
+
+    /** 发一个轻互动给对方（摸头 / 爱心 / 抱抱 / 戳一戳 / 想你了 / 自定义短句） */
+    fun sendTouch(kind: String) {
+        sync.sendRoom("touch", kind, "")
+    }
+
+    fun myBatteryLevel(): Int = try {
+        val bm = app.getSystemService(Context.BATTERY_SERVICE) as? android.os.BatteryManager
+        bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+    } catch (e: Exception) {
+        -1
+    }
+
+    fun myCharging(): Boolean = try {
+        val i = app.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+        val st = i?.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1) ?: -1
+        st == android.os.BatteryManager.BATTERY_STATUS_CHARGING || st == android.os.BatteryManager.BATTERY_STATUS_FULL
+    } catch (e: Exception) {
+        false
+    }
+
+    /** 对方最近一次上报的电量（-1 表示没有 / 对方是网页或旧版） */
+    fun partnerBattery(): Int {
+        partnerPresence.value?.let { if (it.battery >= 0) return it.battery }
+        val cached = store.cachedPartnerPresence
+        if (cached.isEmpty()) return -1
+        return runCatching { AppJson.decodeFromString(Presence.serializer(), cached).battery }.getOrDefault(-1)
+    }
+
+    fun partnerCharging(): Boolean {
+        partnerPresence.value?.let { if (it.battery >= 0) return it.charging }
+        val cached = store.cachedPartnerPresence
+        if (cached.isEmpty()) return false
+        return runCatching { AppJson.decodeFromString(Presence.serializer(), cached).charging }.getOrDefault(false)
+    }
+
     // ================= 账号（OS-XXXXXX）=================
     // 账号只做索引；访问必须靠密码。凭证包（userId/spaceId/spaceKey/资料）用 PBKDF2 派生的
     // 密码密钥加密后发布到 os/v1/acct/{hash}（保留消息，broker 上只有密文）。

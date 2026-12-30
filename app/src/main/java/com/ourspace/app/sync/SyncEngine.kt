@@ -245,7 +245,9 @@ class SyncEngine(private val repo: SpaceRepository) {
             statusText = profile?.statusText ?: "",
             tz = java.util.TimeZone.getDefault().id,
             city = repo.store.cachedCity,
-            ts = ts
+            ts = ts,
+            battery = repo.myBatteryLevel(),
+            charging = repo.myCharging()
         )
         val plain = AppJson.encodeToString(Presence.serializer(), p).toByteArray()
         return Crypto.encrypt(key, plain, "presence")
@@ -661,6 +663,26 @@ class SyncEngine(private val repo: SpaceRepository) {
                         "joined" -> {
                             val name = repo.partnerProfile()?.nickname ?: "TA"
                             repo.toasts.tryEmit("$name 来一起看啦 💗")
+                        }
+                        // 视频通话信令（offer / answer / ice / bye）
+                        "rtc_offer", "rtc_answer", "rtc_ice", "rtc_bye" ->
+                            repo.call.onSignal(msg.type, msg.from, msg.text)
+                        // 桌面小组件的轻互动（摸头 / 爱心 / 抱抱 / 戳一戳 / 想你了 / 自定义短句）
+                        "touch" -> {
+                            val kind = msg.text.ifBlank { "heart" }
+                            val label = com.ourspace.app.widget.TouchKinds.label(kind)
+                            val name = repo.partnerProfile()?.nickname ?: "TA"
+                            repo.touches.tryEmit(kind)
+                            repo.store.lastTouchText = "$name 给你$label"
+                            repo.toasts.tryEmit("💞 $name 给你$label")
+                            repo.scope.launch { com.ourspace.app.widget.OurSpaceWidgetProvider.updateAll(repo.app) }
+                            if (!com.ourspace.app.core.AppState.foreground) {
+                                com.ourspace.app.core.Notifications.post(
+                                    repo.app, 1004,
+                                    "💞 $name 给你$label",
+                                    "来自桌面小组件的互动"
+                                )
+                            }
                         }
                     }
                 }

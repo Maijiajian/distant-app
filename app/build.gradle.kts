@@ -16,9 +16,13 @@ android {
         applicationId = "com.ourspace.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 21
-        versionName = "1.3.17"
+        versionCode = 22
+        versionName = "1.3.18"
         vectorDrawables { useSupportLibrary = true }
+        // 视频通信用到的 WebRTC 原生库：只打手机需要的两种 ABI，避免 APK 变成 50MB
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     // 签名信息放在仓库外的 keystore.properties（已被 .gitignore 忽略），不提交到 Git
@@ -95,6 +99,8 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
+    // 一起看片时的实时视频通话（WebRTC，与网页版互通）
+    implementation("io.getstream:stream-webrtc-android:1.3.10")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 

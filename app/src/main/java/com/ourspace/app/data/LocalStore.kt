@@ -193,6 +193,41 @@ class LocalStore(context: Context) {
         get() = sp.getBoolean("acctUpgradeSkipped", false)
         set(v) = sp.edit().putBoolean("acctUpgradeSkipped", v).apply()
 
+    // ---- 桌面小组件 ----
+    /** 最近一次收到的轻互动（给桌面组件显示） */
+    var lastTouchText: String
+        get() = sp.getString("lastTouchText", "") ?: ""
+        set(v) = sp.edit().putString("lastTouchText", v).apply()
+
+    var widgetTheme: String
+        get() = sp.getString("widgetTheme", "starsea") ?: "starsea"
+        set(v) = sp.edit().putString("widgetTheme", v).apply()
+
+    var widgetShowWeather: Boolean
+        get() = sp.getBoolean("widgetShowWeather", true)
+        set(v) = sp.edit().putBoolean("widgetShowWeather", v).apply()
+
+    var widgetShowBattery: Boolean
+        get() = sp.getBoolean("widgetShowBattery", true)
+        set(v) = sp.edit().putBoolean("widgetShowBattery", v).apply()
+
+    var widgetShowDistance: Boolean
+        get() = sp.getBoolean("widgetShowDistance", true)
+        set(v) = sp.edit().putBoolean("widgetShowDistance", v).apply()
+
+    var widgetShowTouch: Boolean
+        get() = sp.getBoolean("widgetShowTouch", true)
+        set(v) = sp.edit().putBoolean("widgetShowTouch", v).apply()
+
+    /** 小组件里的角色（对方那一侧） */
+    var widgetPartnerAvatar: String
+        get() = sp.getString("widgetPartnerAvatar", "") ?: ""
+        set(v) = sp.edit().putString("widgetPartnerAvatar", v).apply()
+
+    var widgetLastRefreshAt: Long
+        get() = sp.getLong("widgetLastRefreshAt", 0)
+        set(v) = sp.edit().putLong("widgetLastRefreshAt", v).apply()
+
     fun clearSpace() {
         sp.edit()
             .remove("spaceId").remove("spaceKey").remove("partnerId").remove("boundAt")
