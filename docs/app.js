@@ -644,7 +644,11 @@
     toast('已' + touchLabel(kind || 'heart') + ' 💗', 1600);
   }
   function callEnsurePc() {
-    if (!rtcSupported()) { CALL.err = '这个浏览器不支持视频通话（请用 Chrome / Edge / Safari 新版）'; return null; }
+    if (!rtcSupported()) {
+      CALL.err = '这个浏览器不支持视频通话（请用 Chrome / Edge / Safari 新版）';
+      toast(CALL.err, 3600);
+      return null;
+    }
     if (CALL.pc) return CALL.pc;
     var pc = new RTCPeerConnection({ iceServers: RTC_ICE });
     CALL.pc = pc;
@@ -675,7 +679,12 @@
     var audio = mic ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true } : false;
     var video = cam ? { facingMode: CALL.front ? 'user' : 'environment', width: { ideal: 640 }, height: { ideal: 480 } } : false;
     if (!audio && !video) return null;
-    return await navigator.mediaDevices.getUserMedia({ audio: audio, video: video });
+    toast(cam ? '正在请求摄像头权限…' : '正在请求麦克风权限…', 2200);
+    var req = navigator.mediaDevices.getUserMedia({ audio: audio, video: video });
+    return await Promise.race([
+      req,
+      new Promise(function (_, rej) { setTimeout(function () { rej(new Error('等权限超时（请在地址栏允许摄像头/麦克风后重试）')); }, 20000); })
+    ]);
   }
   function callStopLocalTracks(kind) {
     if (!CALL.local) return;
@@ -705,7 +714,8 @@
       }
     } catch (e) {
       CALL.cam = false;
-      CALL.err = '摄像头打开失败：' + (e && (e.name === 'NotAllowedError' ? '你拒绝了摄像头权限' : e.message)) || '未知错误';
+      CALL.err = '摄像头打开失败：' + ((e && (e.name === 'NotAllowedError' ? '你拒绝了摄像头权限' : e.message)) || '未知错误');
+      toast(CALL.err, 3600);
     }
     callRenderUi(); scheduleRender();
   }
@@ -729,7 +739,8 @@
       }
     } catch (e) {
       CALL.mic = false;
-      CALL.err = '麦克风打开失败：' + (e && e.name === 'NotAllowedError' ? '你拒绝了麦克风权限' : e.message) || '未知错误';
+      CALL.err = '麦克风打开失败：' + ((e && (e.name === 'NotAllowedError' ? '你拒绝了麦克风权限' : e.message)) || '未知错误');
+      toast(CALL.err, 3600);
     }
     callRenderUi(); scheduleRender();
   }
