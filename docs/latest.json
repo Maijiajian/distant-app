@@ -1,8 +1,8 @@
 {
   "version": "1.3.27",
-  "size": 24349824,
+  "size": 24349820,
   "apk": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.27/OurSpace-v1.3.27.apk",
-  "mirror": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.27/OurSpace-v1.3.27.apk",
+  "mirror": "https://maijiajian.github.io/distant-app/release/OurSpace-v1.3.27.apk",
   "page": "https://maijiajian.github.io/distant-app/",
-  "notes": "OurSpace v1.3.27：桌面小组件按参考图定稿——只保留一个 4×4 组件；顶部「我 · 昵称 / Together / TA · 昵称」，中间大天数 + 在一起（爱心用图片，不再有符号乱码），左右是你俩的角色站在星球上，底部三栏（我的城市天气 / 距离见面 / TA 城市天气）；天气/见面日/距离拿不到就留空，不再显示 --°C、♡ 这种占位符号"
+  "notes": "OurSpace v1.3.27（自动构建发布 ✅）覆盖安装即可，聊天 / 照片 / 空间数据都会保留"
 }
