@@ -282,10 +282,16 @@ private fun WidgetPreviewCard(s: WidgetSnapshot, repo: SpaceRepository) {
             Text("在一起 ❤", color = Color(0xFFB9CAFF), fontSize = 12.sp, modifier = Modifier.fillMaxWidth(),
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             Spacer(Modifier.weight(1f))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    AvatarView(repo, s.meAvatar, size = 46.dp)
+                    AvatarView(repo, s.meAvatar, size = 52.dp)
                 }
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    AvatarView(repo, s.taAvatar, size = 52.dp)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                     BottomCell(s.meCity.ifBlank { "我的城市" }, s.myTemp, s.myDesc)
                 }
@@ -294,9 +300,6 @@ private fun WidgetPreviewCard(s: WidgetSnapshot, repo: SpaceRepository) {
                 }
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                     BottomCell(s.taCity.ifBlank { s.taName }, s.taTemp, s.taDesc)
-                }
-                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    AvatarView(repo, s.taAvatar, size = 46.dp)
                 }
             }
         }

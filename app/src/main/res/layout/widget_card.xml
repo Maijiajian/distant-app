@@ -101,15 +101,29 @@
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <TextView
-            android:id="@+id/w_together_sub"
+        <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:includeFontPadding="false"
-            android:text="在一起"
-            android:textColor="#B9CAFF"
-            android:textSize="13sp" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/w_together_sub"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:includeFontPadding="false"
+                android:text="在一起"
+                android:textColor="#B9CAFF"
+                android:textSize="13sp" />
+
+            <ImageView
+                android:layout_width="13dp"
+                android:layout_height="13dp"
+                android:layout_marginLeft="4dp"
+                android:contentDescription="@null"
+                android:src="@drawable/widget_heart" />
+        </LinearLayout>
     </LinearLayout>
 
     <!-- 两个角色：站在左右两颗星球上 -->
@@ -142,7 +156,7 @@
         android:layout_gravity="bottom"
         android:layout_marginLeft="26dp"
         android:layout_marginRight="26dp"
-        android:layout_marginBottom="18dp"
+        android:layout_marginBottom="14dp"
         android:baselineAligned="false"
         android:orientation="horizontal"
         android:weightSum="3">
@@ -172,7 +186,7 @@
                 android:maxLines="1"
                 android:text=""
                 android:textColor="#FFFFFF"
-                android:textSize="19sp"
+                android:textSize="17sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -210,7 +224,7 @@
                 android:maxLines="1"
                 android:text=""
                 android:textColor="#FFD98A"
-                android:textSize="19sp"
+                android:textSize="17sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -249,7 +263,7 @@
                 android:maxLines="1"
                 android:text=""
                 android:textColor="#FFFFFF"
-                android:textSize="19sp"
+                android:textSize="17sp"
                 android:textStyle="bold" />
 
             <TextView

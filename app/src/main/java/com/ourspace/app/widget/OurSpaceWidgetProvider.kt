@@ -109,7 +109,7 @@ class OurSpaceWidgetProvider : AppWidgetProvider() {
                 v.setTextViewText(R.id.w_title, "Together")
                 v.setTextViewText(R.id.w_days, s.daysTogether?.toString() ?: "—")
                 v.setTextViewText(R.id.w_days_unit, "天")
-                v.setTextViewText(R.id.w_together_sub, "在一起 ❤")
+                v.setTextViewText(R.id.w_together_sub, "在一起")
                 runCatching { v.setImageViewResource(R.id.w_me_avatar, Stickers.resOf(s.meAvatar)) }
                 runCatching { v.setImageViewResource(R.id.w_ta_avatar, Stickers.resOf(s.taAvatar)) }
 
