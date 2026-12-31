@@ -803,13 +803,18 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
     var pokeTrigger by remember { mutableStateOf(0) }
     var showPoke by remember { mutableStateOf(false) }
 
-    // 视频通话（WebRTC）：默认不采集，用户点了才申请权限
-    val callState by repo.call.state.collectAsState()
+    // 视频通话（WebRTC）：默认不采集，用户点了才申请权限；WebRTC 出问题也不能把影院带崩
+    val callFlow = remember {
+        runCatching { repo.call.state }.getOrElse {
+            kotlinx.coroutines.flow.MutableStateFlow(com.ourspace.app.sync.CallManager.Ui())
+        }
+    }
+    val callState by callFlow.collectAsState()
     val camPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (ok) repo.call.setCam(true) else repo.toasts.tryEmit("没有摄像头权限，打不开视频")
+        if (ok) runCatching { repo.call.setCam(true) } else repo.toasts.tryEmit("没有摄像头权限，打不开视频")
     }
     val micPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (ok) repo.call.setMic(true) else repo.toasts.tryEmit("没有麦克风权限，打不开语音")
+        if (ok) runCatching { repo.call.setMic(true) } else repo.toasts.tryEmit("没有麦克风权限，打不开语音")
     }
     DisposableEffect(Unit) {
         onDispose { runCatching { repo.call.hangUp() } }
@@ -830,11 +835,17 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
             }
         }
         // 缓冲分档：直链 / 本地文件网络可控，给大一点；实时同看是弱网边播边传，给小一点更跟手
+        // ⚠️ Media3 要求 minBufferMs >= bufferForPlaybackMs 且 >= bufferForPlaybackAfterRebufferMs，
+        //    否则 setBufferDurationsMs 会直接抛 IllegalArgumentException（v1.3.15~1.3.22 一进影院就闪退的原因）
         val live = room.kind == "local" && room.videoId.startsWith(LiveConst.PREFIX)
-        val loadControl = if (live) {
-            DefaultLoadControl.Builder().setBufferDurationsMs(2500, 15000, 1500, 3000).build()
-        } else {
-            DefaultLoadControl.Builder().setBufferDurationsMs(5000, 30000, 2500, 5000).build()
+        val loadControl = try {
+            if (live) {
+                DefaultLoadControl.Builder().setBufferDurationsMs(3000, 15000, 1500, 3000).build()
+            } else {
+                DefaultLoadControl.Builder().setBufferDurationsMs(5000, 30000, 2500, 5000).build()
+            }
+        } catch (e: Throwable) {
+            DefaultLoadControl.Builder().build()
         }
         ExoPlayer.Builder(ctx)
             .setMediaSourceFactory(DefaultMediaSourceFactory(routedFactory))

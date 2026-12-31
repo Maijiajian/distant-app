@@ -66,7 +66,8 @@ class CallManager(private val repo: SpaceRepository) {
     @Volatile private var remoteDescSet = false
     private val pendingIce = ArrayList<JSONObject>()
 
-    private val iceServers = listOf(
+    /** STUN 服务器在真正建连时才创建（构造 CallManager 时完全不碰 WebRTC，避免开影院就崩） */
+    private fun iceServers(): List<PeerConnection.IceServer> = listOf(
         PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
         PeerConnection.IceServer.builder("stun:stun.qq.com:3478").createIceServer(),
         PeerConnection.IceServer.builder("stun:stun.miwifi.com:3478").createIceServer()
@@ -154,7 +155,7 @@ class CallManager(private val repo: SpaceRepository) {
     private fun ensurePc() {
         if (pc != null) return
         ensureFactory()
-        val cfg = PeerConnection.RTCConfiguration(iceServers).apply {
+        val cfg = PeerConnection.RTCConfiguration(iceServers()).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
         }
