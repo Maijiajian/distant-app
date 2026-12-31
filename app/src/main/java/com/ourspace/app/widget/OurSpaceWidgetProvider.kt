@@ -128,12 +128,12 @@ class OurSpaceWidgetProvider : AppWidgetProvider() {
             v.setTextViewText(R.id.w_me_batt, batteryLabel(s.meBattery, s.meCharging))
             v.setTextViewText(R.id.w_ta_batt, batteryLabel(s.taBattery, s.taCharging))
 
-            // 底部三栏（一行装下）
-            val myCol = listOf(s.meCity, s.myTemp).filter { it.isNotBlank() }.joinToString(" ").ifBlank { "我的城市" }
-            val taCol = listOf(s.taCity.ifBlank { s.taName }, s.taTemp).filter { it.isNotBlank() }.joinToString(" ")
-            val meetCol = s.nextMeetDays?.let { "见面 $it 天" } ?: "见面日未设"
+            // 底部三栏（一行装下）：我的城市天气（带 emoji）/ TA 的状态 / TA 的城市天气（带 emoji）
+            val myCol = listOf(s.meEmoji, s.meCity, s.myTemp).filter { it.isNotBlank() }.joinToString(" ")
+                .ifBlank { s.meCity.ifBlank { "我的城市" } }
+            val taCol = listOf(s.taEmoji, s.taCity.ifBlank { s.taName }, s.taTemp).filter { it.isNotBlank() }.joinToString(" ")
             v.setTextViewText(R.id.w_me_col, myCol)
-            v.setTextViewText(R.id.w_mid_col, meetCol)
+            v.setTextViewText(R.id.w_mid_col, s.taStatus.ifBlank { "TA 状态未同步" })
             v.setTextViewText(R.id.w_ta_col, taCol.ifBlank { "TA 的城市" })
 
             val open = PendingIntent.getActivity(

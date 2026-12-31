@@ -65,6 +65,22 @@ class AccountClient {
         }
     }
 
+    /**
+     * 发布并**读回校验**：公共节点偶尔会把保留消息吞掉（发出去 0 报错但节点上没落），
+     * 只发一次的话换手机登录就找不到凭证包了。这里发完就订阅回读，不一致就重发，最多试 tries 次。
+     */
+    suspend fun publishVerified(topic: String, payload: String, tries: Int = 3): Boolean {
+        repeat(tries) {
+            if (publish(topic, payload)) {
+                delay(600)
+                val back = fetch(topic, 6000)
+                if (back == payload) return true
+            }
+            delay(900)
+        }
+        return false
+    }
+
     companion object {
         const val DEFAULT_BROKER = "wss://broker.emqx.io:8084/mqtt"
     }

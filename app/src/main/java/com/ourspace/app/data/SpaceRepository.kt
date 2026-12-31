@@ -446,7 +446,7 @@ class SpaceRepository(app: Application) {
             val salt = store.acctSalt.ifEmpty { Account.genSalt() }
             val key = Account.pwKey(password, salt)
             val vault = buildVault(account)
-            val ok = acctClient.publish(Account.accountTopic(account), Account.sealVault(key, vault, salt))
+            val ok = acctClient.publishVerified(Account.accountTopic(account), Account.sealVault(key, vault, salt))
             if (!ok) {
                 onDone(false, account, "", "连不上账号节点（公共 MQTT），检查网络后重试")
                 return@launch
@@ -521,7 +521,7 @@ class SpaceRepository(app: Application) {
             val salt = Account.genSalt()
             val key = Account.pwKey(newPassword, salt)
             val fresh = vault.copy(account = account, updatedAt = System.currentTimeMillis())
-            val ok = acctClient.publish(Account.accountTopic(account), Account.sealVault(key, fresh, salt))
+            val ok = acctClient.publishVerified(Account.accountTopic(account), Account.sealVault(key, fresh, salt))
             if (!ok) {
                 onDone(false, "", "连不上账号节点（公共 MQTT），检查网络后重试")
                 return@launch
@@ -566,7 +566,7 @@ class SpaceRepository(app: Application) {
             val fresh = vault.copy(account = account, devices = devices, updatedAt = System.currentTimeMillis())
             val salt = Account.genSalt()
             val key = Account.pwKey(newPwd, salt)
-            val ok = acctClient.publish(Account.accountTopic(account), Account.sealVault(key, fresh, salt))
+            val ok = acctClient.publishVerified(Account.accountTopic(account), Account.sealVault(key, fresh, salt))
             if (!ok) {
                 onDone(false, "连不上账号节点（公共 MQTT），检查网络后重试")
                 return@launch

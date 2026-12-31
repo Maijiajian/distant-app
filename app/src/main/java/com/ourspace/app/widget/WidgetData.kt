@@ -60,7 +60,12 @@ data class WidgetSnapshot(
     val myDesc: String = "",
     /** 对方城市的天气 */
     val taTemp: String = "",
-    val taDesc: String = ""
+    val taDesc: String = "",
+    /** 双方城市天气的 emoji（☀️🌧️ 这种） */
+    val meEmoji: String = "",
+    val taEmoji: String = "",
+    /** TA 的状态（在线 / 学习中 / 自定义状态文字），拿不到就空着 */
+    val taStatus: String = ""
 )
 
 object WidgetData {
@@ -188,11 +193,22 @@ object WidgetData {
             myTemp = mineW?.let { "${it.temp.toInt()}°C" } ?: "",
             myDesc = mineW?.desc ?: "",
             taTemp = taW?.let { "${it.temp.toInt()}°C" } ?: "",
-            taDesc = taW?.desc ?: ""
+            taDesc = taW?.desc ?: "",
+            meEmoji = mineW?.emoji ?: "",
+            taEmoji = taW?.emoji ?: "",
+            taStatus = partnerStatusLabel(partnerPresence)
         )
     }
 
-    fun hourNow(): Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+    /** TA 的状态文案：在线就显示「emoji + 状态」，不在线显示「不在线」 */
+    fun partnerStatusLabel(p: Presence?): String = when {
+        p == null -> ""
+        !p.online -> "\u26aa 不在线"
+        else -> {
+            val st = com.ourspace.app.ui.components.Statuses.of(p.status)
+            st.first + " " + (p.statusText.ifBlank { st.second })
+        }
+    }
 
     fun clockText(): String {
         val c = Calendar.getInstance()
