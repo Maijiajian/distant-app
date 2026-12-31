@@ -196,18 +196,25 @@ object WidgetData {
             taDesc = taW?.desc ?: "",
             meEmoji = mineW?.emoji ?: "",
             taEmoji = taW?.emoji ?: "",
-            taStatus = partnerStatusLabel(partnerPresence)
+            taStatus = partnerStatusLabel(
+                partnerPresence,
+                state?.profiles?.get(partnerId)?.status ?: "",
+                state?.profiles?.get(partnerId)?.statusText ?: ""
+            )
         )
     }
 
-    /** TA 的状态文案：在线就显示「emoji + 状态」，不在线显示「不在线」 */
-    fun partnerStatusLabel(p: Presence?): String = when {
-        p == null -> ""
-        !p.online -> "\u26aa 不在线"
-        else -> {
-            val st = com.ourspace.app.ui.components.Statuses.of(p.status)
-            st.first + " " + (p.statusText.ifBlank { st.second })
+    /** TA 的状态文案：只说对方在干嘛（休息中 / 工作中…），不判断在不在线 */
+    fun partnerStatusLabel(p: Presence?, profileStatus: String = "", profileText: String = ""): String {
+        val status = p?.status?.takeIf { it.isNotBlank() } ?: profileStatus
+        val text = (p?.statusText?.takeIf { it.isNotBlank() } ?: profileText).trim()
+        if (status.isBlank() && text.isBlank()) return ""
+        val st = if (status.isBlank() || status == "online") {
+            "\u2728" to "空闲中"
+        } else {
+            com.ourspace.app.ui.components.Statuses.of(status)
         }
+        return st.first + " " + text.ifBlank { st.second }
     }
 
     fun clockText(): String {

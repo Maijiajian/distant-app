@@ -1,8 +1,8 @@
 {
-  "version": "1.3.31",
-  "size": 24086264,
-  "apk": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.31/OurSpace-v1.3.31.apk",
-  "mirror": "https://maijiajian.github.io/distant-app/release/OurSpace-v1.3.31.apk",
+  "version": "1.3.32",
+  "size": 24270340,
+  "apk": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.32/OurSpace-v1.3.32.apk",
+  "mirror": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.32/OurSpace-v1.3.32.apk",
   "page": "https://maijiajian.github.io/distant-app/",
-  "notes": "OurSpace v1.3.31（自动构建发布 ✅）覆盖安装即可，聊天 / 照片 / 空间数据都会保留"
+  "notes": "OurSpace v1.3.32：① 桌面组件底栏中间改成「TA 的状态」——不再显示在不在线，直接显示对方设的状态（休息中 / 工作中 / 上课中 / 吃饭中 / 睡觉中 / 出门中 / 想你了…）并配 emoji；② 组件背景重做：深空渐变 + 星云柔光 + 星轨弧 + 星星星芒 + 金色双描边，不再是单调纯色；③ 选择器预览图同步换成新背景的 4×2 版式。"
 }
