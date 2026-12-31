@@ -1,8 +1,8 @@
 {
   "version": "1.3.19",
-  "size": 23993628,
+  "size": 23993624,
   "apk": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.19/OurSpace-v1.3.19.apk",
-  "mirror": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.19/OurSpace-v1.3.19.apk",
+  "mirror": "https://maijiajian.github.io/distant-app/release/OurSpace-v1.3.19.apk",
   "page": "https://maijiajian.github.io/distant-app/",
-  "notes": "OurSpace v1.3.19：检查更新更稳（Pages + 4 个 jsDelivr 节点 + raw + GitHub Release 全都问一遍取最高版本，并显示每个来源的结果）；修复「旧发布任务把更新清单写回旧版本导致收不到更新」"
+  "notes": "OurSpace v1.3.19（自动构建发布 ✅）覆盖安装即可，聊天 / 照片 / 空间数据都会保留"
 }
