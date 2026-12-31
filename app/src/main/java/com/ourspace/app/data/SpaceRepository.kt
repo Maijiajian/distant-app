@@ -234,7 +234,11 @@ class SpaceRepository(app: Application) {
                     if (info != null && (force || info.version != store.updateSkippedVersion)) {
                         updateAvailable.value = info
                     } else if (force) {
-                        toasts.tryEmit("✅ 已经是最新版本 v${com.ourspace.app.BuildConfig.VERSION_NAME}")
+                        val report = com.ourspace.app.sync.GitHubCloud.lastReport
+                        toasts.tryEmit(
+                            "✅ 已经是最新版本 v${com.ourspace.app.BuildConfig.VERSION_NAME}" +
+                                if (report.isNotBlank()) "（$report）" else ""
+                        )
                     }
                 }
                 is com.ourspace.app.sync.GitHubCloud.Result.Fail -> {

@@ -214,25 +214,42 @@ object GitHubCloud {
         return 0
     }
 
-    /** 更新清单（放在 GitHub Pages / CDN 上，国内可直连、不受 GitHub API 限流影响） */
+    /**
+     * 更新清单（放在 GitHub Pages / 多个 jsDelivr 节点 / raw 上）：
+     * 国内网络下 github.io / raw.githubusercontent / api.github.com 都可能连不上或很慢，
+     * 所以把能用的 CDN 节点都问一遍，取「版本号最高」的那份。
+     */
     private val manifestUrls = listOf(
         "https://maijiajian.github.io/distant-app/latest.json",
+        "https://fastly.jsdelivr.net/gh/Maijiajian/distant-app@main/docs/latest.json",
+        "https://gcore.jsdelivr.net/gh/Maijiajian/distant-app@main/docs/latest.json",
+        "https://testingcf.jsdelivr.net/gh/Maijiajian/distant-app@main/docs/latest.json",
         "https://cdn.jsdelivr.net/gh/Maijiajian/distant-app@main/docs/latest.json",
         "https://raw.githubusercontent.com/Maijiajian/distant-app/main/docs/latest.json"
     )
 
+    /** 上次检查各来源的结果（给「检查更新」的诊断提示用） */
+    var lastReport: String = ""
+        private set
+
     private suspend fun fetchManifest(): UpdateInfo? {
-        // 三个来源都问一遍，取「版本号最高」的那份：
-        // Pages 偶尔会滞后（重新部署排队中），只看第一个会误判成「已经是最新版本」
+        // 所有来源都问一遍，取「版本号最高」的那份：
+        // 任何单一来源滞后（Pages 重新部署排队 / CDN 缓存 / 网络封锁）都不能就此下结论「已是最新」
         var best: UpdateInfo? = null
+        val report = StringBuilder()
         for (base in manifestUrls) {
-            val url = if (base.contains("github.io")) "$base?t=${System.currentTimeMillis()}" else base
+            val url = "$base${if (base.contains("?")) "&" else "?"}t=${System.currentTimeMillis()}"
             val req = Request.Builder().url(url).header("User-Agent", UA).build()
             val r = exec(req)
-            if (r.code != 200 || r.bytes == null) continue
+            val host = base.substringAfter("//").substringBefore("/")
+            if (r.code != 200 || r.bytes == null) {
+                report.append(shortHost(host)).append(":×").append(' ')
+                continue
+            }
             try {
                 val o = json.parseToJsonElement(String(r.bytes, Charsets.UTF_8)).jsonObject
                 val ver = (o["version"]?.jsonPrimitive?.contentOrNull ?: continue).trim().trimStart('v', 'V')
+                report.append(shortHost(host)).append(':').append(ver).append(' ')
                 val cur = UpdateInfo(
                     version = ver,
                     notes = o["notes"]?.jsonPrimitive?.contentOrNull ?: "",
@@ -244,7 +261,18 @@ object GitHubCloud {
             } catch (_: Exception) {
             }
         }
+        lastReport = report.toString().trim()
         return best
+    }
+
+    private fun shortHost(host: String): String = when {
+        host.contains("github.io") -> "pages"
+        host.contains("fastly") -> "fastly"
+        host.contains("gcore") -> "gcore"
+        host.contains("testingcf") -> "cf"
+        host.contains("cdn.jsdelivr") -> "jsd"
+        host.contains("raw.") -> "raw"
+        else -> host.take(12)
     }
 
     suspend fun checkLatestRelease(repoStr: String, token: String): Result<UpdateInfo?> {
@@ -257,7 +285,11 @@ object GitHubCloud {
         // 2) 清单里没看到更新的版本时，再问一次 GitHub Release
         // （Pages/CDN 可能滞后，任何单一来源过期都不能就此下结论「已是最新」）
         val fromApi = checkReleaseApi(repoStr, token)
-        if (fromApi is Result.Ok && fromApi.value != null) return fromApi
+        if (fromApi is Result.Ok && fromApi.value != null) {
+            lastReport = (lastReport + " release:${fromApi.value.version}").trim()
+            return fromApi
+        }
+        if (fromApi is Result.Fail) lastReport = (lastReport + " release:×").trim()
         // 清单能读到、Release 又查不到（比如没填仓库/被限流）→ 以清单为准
         return if (fromManifest != null) Result.Ok(null) else fromApi
     }
