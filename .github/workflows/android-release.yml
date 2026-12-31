@@ -112,7 +112,18 @@ jobs:
           git fetch origin main
           git checkout -B main origin/main
           mkdir -p release docs/release
-          rm -f release/OurSpace-v*.apk docs/release/OurSpace-v*.apk
+          # 旧的排队任务可能晚到：只有当本次版本比清单里的版本更新时才允许覆盖，
+          # 否则会把已经发布的更新清单改回旧版本（App 就再也收不到更新了）
+          CUR=$(grep -oE '"version"\s*:\s*"[^"]+"' docs/latest.json 2>/dev/null | head -1 | sed -E 's/.*"([^"]+)"/\1/' || true)
+          if [ -n "$CUR" ] && [ "$CUR" != "$VERSION" ]; then
+            NEWER=$(printf '%s\n%s\n' "$CUR" "$VERSION" | sort -V | tail -1)
+            if [ "$NEWER" != "$VERSION" ]; then
+              echo "skip publish: tag version $VERSION is older than latest.json $CUR"
+              exit 0
+            fi
+          fi
+          # 只清掉同版本的旧镜像，别把更新版本的镜像删了
+          rm -f "release/OurSpace-v${VERSION}.apk" "docs/release/OurSpace-v${VERSION}.apk"
           cp app/build/outputs/apk/release/OurSpace-v${VERSION}.apk "release/OurSpace-v${VERSION}.apk"
           cp app/build/outputs/apk/release/OurSpace-v${VERSION}.apk "docs/release/OurSpace-v${VERSION}.apk"
           SIZE=$(stat -c%s "release/OurSpace-v${VERSION}.apk")
@@ -131,3 +142,4 @@ jobs:
           git add -A release docs/latest.json docs/release
           git commit -m "chore: publish v${VERSION} (latest.json + apk mirror)" || echo "nothing to commit"
           git push origin HEAD:main
+
