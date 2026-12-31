@@ -1,8 +1,8 @@
 {
   "version": "1.3.28",
-  "size": 24134684,
+  "size": 24134680,
   "apk": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.28/OurSpace-v1.3.28.apk",
-  "mirror": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.28/OurSpace-v1.3.28.apk",
+  "mirror": "https://maijiajian.github.io/distant-app/release/OurSpace-v1.3.28.apk",
   "page": "https://maijiajian.github.io/distant-app/",
-  "notes": "OurSpace v1.3.28：桌面小组件改成自适应排版（不再写死 300×300 坐标，小米桌面那个 Flutter 渲染器也不会把背景拉伸变形），背景/胶囊/底栏全部换成 XML 形状可自适应；角色头像换成 96px 小图（缩放不认也能正常显示）；App 内预览直接渲染真组件，预览=桌面"
+  "notes": "OurSpace v1.3.28（自动构建发布 ✅）覆盖安装即可，聊天 / 照片 / 空间数据都会保留"
 }
