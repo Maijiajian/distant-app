@@ -229,7 +229,7 @@ class CallManager(private val repo: SpaceRepository) {
             startCapture(state.value.front)
             U { it.copy(camOn = true, active = true, err = "") }
             renegotiate()
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             U { it.copy(err = "摄像头打开失败：${e.message ?: "权限被拒绝或无可用摄像头"}") }
         }
     }
@@ -300,7 +300,7 @@ class CallManager(private val repo: SpaceRepository) {
             audioTrack?.setEnabled(true)
             U { it.copy(micOn = true, active = true, err = "") }
             renegotiate()
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             U { it.copy(err = "麦克风打开失败：${e.message ?: "权限被拒绝"}") }
         }
     }
@@ -362,7 +362,7 @@ class CallManager(private val repo: SpaceRepository) {
                 }
                 "rtc_bye" -> partnerHungUp()
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
         }
     }
 

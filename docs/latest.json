@@ -1,8 +1,8 @@
 {
-  "version": "1.3.21",
-  "size": 24230800,
-  "apk": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.21/OurSpace-v1.3.21.apk",
-  "mirror": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.21/OurSpace-v1.3.21.apk",
+  "version": "1.3.22",
+  "size": 24199204,
+  "apk": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.22/OurSpace-v1.3.22.apk",
+  "mirror": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.22/OurSpace-v1.3.22.apk",
   "page": "https://maijiajian.github.io/distant-app/",
-  "notes": "OurSpace v1.3.21：桌面小组件（自绘星空像素风：我/Together/TA · 大天数 · 猫与鸭两颗小星球 · 底部城市天气与见面倒计时三栏）；「添加到桌面」在不支持一键添加的手机上会给出手动添加步骤；打开 App 与数据更新时自动刷新小组件"
+  "notes": "OurSpace v1.3.22：新增「小组件自检」（我们 → 桌面小组件，能看到系统有没有识别到 OurSpace 小工具）；视频通话相关代码加防御（WebRTC 初始化失败不再崩溃）；小组件图片缩小"
 }

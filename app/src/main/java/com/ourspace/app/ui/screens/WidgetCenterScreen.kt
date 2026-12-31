@@ -194,7 +194,70 @@ fun WidgetCenterScreen(repo: SpaceRepository, onBack: () -> Unit) {
                     }
                 }
             }
+
+            // ---- 小组件自检：把系统到底有没有识别到我们的小组件显示出来，方便定位「小工具列表里找不到」 ----
+            Spacer(Modifier.height(12.dp))
+            GlassCard(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
+                Column {
+                    Text("小组件自检", color = c.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Spacer(Modifier.height(6.dp))
+                    val diag = remember(uiTick) { widgetDiag(ctx, repo) }
+                    Text(diag, color = c.sub, fontSize = 11.sp, lineHeight = 18.sp)
+                    Spacer(Modifier.height(8.dp))
+                    CuteButton("复制自检结果（发给开发者）", {
+                        try {
+                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("OurSpaceWidgetDiag", diag))
+                            msg = "自检结果已复制"
+                        } catch (e: Exception) {
+                        }
+                    }, gradient = false, small = true)
+                }
+            }
         }
+    }
+}
+
+/** 把系统里跟我们小组件相关的状态拼成一段文字（用于定位「小工具列表里看不到」） */
+private fun widgetDiag(ctx: Context, repo: SpaceRepository): String {
+    val sb = StringBuilder()
+    return try {
+        val mgr = AppWidgetManager.getInstance(ctx)
+        val ours = ComponentName(ctx, OurSpaceWidgetProvider::class.java)
+        val providers = try { mgr.installedProviders } catch (e: Exception) { emptyList() }
+        val mine = providers.firstOrNull { it.provider == ours }
+        val ids = try { mgr.getAppWidgetIds(ours) } catch (e: Exception) { IntArray(0) }
+        val pinSupported = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try { mgr.isRequestPinAppWidgetSupported } catch (e: Exception) { false }
+        } else false
+        sb.append("App 版本：").append(com.ourspace.app.BuildConfig.VERSION_NAME).append("（").append(com.ourspace.app.BuildConfig.VERSION_CODE).append("）\n")
+        sb.append("系统能否识别到 OurSpace 小组件：")
+        sb.append(if (mine != null) "✅ 能（系统里共 ${providers.size} 个小组件，包括我们的）" else "❌ 不能（系统没读到我们的 AppWidget 声明）").append("\n")
+        if (mine != null) {
+            sb.append("  名称：").append(mine.loadLabel(ctx.packageManager) ?: "-").append("\n")
+            sb.append("  最小尺寸：").append(mine.minWidth).append("×").append(mine.minHeight).append("dp\n")
+        }
+        sb.append("桌面上已添加的 OurSpace 小组件数量：").append(ids.size).append("\n")
+        sb.append("系统支持「一键添加到桌面」：").append(if (pinSupported) "是" else "否").append("\n")
+        sb.append("手机：").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)
+            .append(" / Android ").append(Build.VERSION.RELEASE).append("\n")
+        sb.append("桌面（启动器）：").append(detectLauncher(ctx) ?: "未知").append("\n")
+        val lastAt = repo.store.widgetLastRefreshAt
+        sb.append("上次刷新组件：").append(if (lastAt > 0) Dates.dateTimeShort(lastAt) else "还没刷过")
+        sb.toString()
+    } catch (e: Exception) {
+        sb.append("自检失败：").append(e.message ?: "")
+        sb.toString()
+    }
+}
+
+private fun detectLauncher(ctx: Context): String? {
+    return try {
+        val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val r = ctx.packageManager.resolveActivity(i, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+        r?.activityInfo?.packageName
+    } catch (e: Exception) {
+        null
     }
 }
 
