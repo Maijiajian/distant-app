@@ -6,9 +6,13 @@ import android.os.Bundle
 import com.ourspace.app.App
 import com.ourspace.app.core.Dates
 import com.ourspace.app.core.Geo
+import com.ourspace.app.data.AppJson
 import com.ourspace.app.data.LocalStore
+import com.ourspace.app.data.Presence
+import com.ourspace.app.data.SharedState
 import com.ourspace.app.media.WeatherInfo
 import com.ourspace.app.media.WeatherRepo
+import java.io.File
 import java.util.Calendar
 
 /** 桌面小组件里的轻互动类型（和网页 / App 里发的房间消息 touch 一致） */
@@ -110,11 +114,26 @@ object WidgetData {
 
     fun daysUntil(date: String): Int? = Dates.daysUntil(date)?.toInt()
 
+    /** 进程是桌面唤醒起来的（仓库还没初始化）时，直接读本地缓存的 state.json，别显示成空 */
+    private fun cachedState(context: Context): SharedState? = try {
+        val f = File(File(context.filesDir, "space"), "state.json")
+        if (f.exists()) AppJson.decodeFromString(SharedState.serializer(), f.readText(Charsets.UTF_8)) else null
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun cachedPresence(store: LocalStore): Presence? = try {
+        val raw = store.cachedPartnerPresence
+        if (raw.isNotEmpty()) AppJson.decodeFromString(Presence.serializer(), raw) else null
+    } catch (_: Throwable) {
+        null
+    }
+
     fun snapshot(context: Context): WidgetSnapshot {
         val store = LocalStore(context)
         val repo = App.instance?.repoOrNull()
-        val state = repo?.state?.value
-        val partnerPresence = repo?.partnerPresence?.value
+        val state = repo?.state?.value ?: cachedState(context)
+        val partnerPresence = repo?.partnerPresence?.value ?: cachedPresence(store)
         val partnerId = store.partnerId ?: ""
         val taName = store.partnerName.ifBlank {
             state?.profiles?.get(partnerId)?.nickname ?: "TA"
@@ -124,7 +143,7 @@ object WidgetData {
             meName = store.nickname.ifBlank { "我" },
             taName = taName,
             meAvatar = store.avatar.ifBlank { "bunny" },
-            taAvatar = state?.profiles?.get(partnerId)?.avatar ?: "cat",
+            taAvatar = store.widgetPartnerAvatar.ifBlank { state?.profiles?.get(partnerId)?.avatar } ?: "cat",
             daysTogether = daysTogether(state?.meta?.togetherSince?.ifBlank { store.togetherSince } ?: store.togetherSince),
             nextMeetDays = state?.meta?.nextMeet?.takeIf { it.isNotBlank() }?.let { daysUntil(it) },
             meCity = store.cachedCity.ifBlank { state?.profiles?.get(store.userId)?.city ?: "" },
@@ -166,9 +185,9 @@ object WidgetData {
             weatherEmoji = mineW?.emoji ?: "",
             weatherTemp = mineW?.let { "${it.temp.toInt()}° ${it.desc}" } ?: "",
             weatherCity = mineW?.city ?: "",
-            myTemp = mineW?.let { "${it.temp.toInt()}°C" } ?: "--°C",
-            myDesc = mineW?.let { listOf(it.desc, if (it.code != 0) "" else "").filter { s -> s.isNotBlank() }.joinToString(" ") } ?: "",
-            taTemp = taW?.let { "${it.temp.toInt()}°C" } ?: "--°C",
+            myTemp = mineW?.let { "${it.temp.toInt()}°C" } ?: "",
+            myDesc = mineW?.desc ?: "",
+            taTemp = taW?.let { "${it.temp.toInt()}°C" } ?: "",
             taDesc = taW?.desc ?: ""
         )
     }

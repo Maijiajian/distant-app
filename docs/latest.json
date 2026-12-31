@@ -1,8 +1,8 @@
 {
-  "version": "1.3.25",
-  "size": 24202172,
-  "apk": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.25/OurSpace-v1.3.25.apk",
-  "mirror": "https://maijiajian.github.io/distant-app/release/OurSpace-v1.3.25.apk",
+  "version": "1.3.26",
+  "size": 24349720,
+  "apk": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.26/OurSpace-v1.3.26.apk",
+  "mirror": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.26/OurSpace-v1.3.26.apk",
   "page": "https://maijiajian.github.io/distant-app/",
-  "notes": "OurSpace v1.3.25（自动构建发布 ✅）覆盖安装即可，聊天 / 照片 / 空间数据都会保留"
+  "notes": "OurSpace v1.3.26：桌面小组件重做——只保留一个 4×4 组件（不再有 2×2/4×2/4×4 三个），画面按你给的参考图重画（深空卡面+金色双描边+两颗星球+底部三栏），角色直接用你俩的头像；修掉 --°C、♡ 这些占位符号，天数/天气/距离/见面日读不到时留空不再显示怪符号，桌面唤醒时也能读到本地缓存数据"
 }

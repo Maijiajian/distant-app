@@ -73,66 +73,24 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!-- 唯一一个桌面小组件：4×4，按 组件.jpg 的版式。
+             同时带 miuiWidget=true 声明（小米 HyperOS 桌面「小部件」只收录这种澎湃小部件）。 -->
         <receiver
             android:name=".widget.OurSpaceWidgetProvider"
             android:exported="false"
             android:label="@string/widget_name">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="miui.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="com.ourspace.app.WIDGET_REFRESH" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_info" />
-        </receiver>
-
-        <!-- HyperOS 澎湃小部件（miuiWidget=true）：小米桌面「小部件中心」认的就是这类声明 -->
-        <receiver
-            android:name=".widget.MiuiWidget2x2"
-            android:exported="false"
-            android:label="@string/widget_name_2x2">
-            <meta-data
-                android:name="android.appwidget.provider"
-                android:resource="@xml/miui_widget_2x2_info" />
             <meta-data android:name="miuiWidget" android:value="true" />
             <meta-data android:name="miuiWidgetRefresh" android:value="exposure" />
             <meta-data android:name="miuiWidgetRefreshMinInterval" android:value="10000" />
-            <intent-filter>
-                <action android:name="miui.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-            </intent-filter>
         </receiver>
 
-        <receiver
-            android:name=".widget.MiuiWidget4x2"
-            android:exported="false"
-            android:label="@string/widget_name_4x2">
-            <meta-data
-                android:name="android.appwidget.provider"
-                android:resource="@xml/miui_widget_4x2_info" />
-            <meta-data android:name="miuiWidget" android:value="true" />
-            <meta-data android:name="miuiWidgetRefresh" android:value="exposure" />
-            <meta-data android:name="miuiWidgetRefreshMinInterval" android:value="10000" />
-            <intent-filter>
-                <action android:name="miui.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-            </intent-filter>
-        </receiver>
-
-        <receiver
-            android:name=".widget.MiuiWidget4x4"
-            android:exported="false"
-            android:label="@string/widget_name_4x4">
-            <meta-data
-                android:name="android.appwidget.provider"
-                android:resource="@xml/miui_widget_4x4_info" />
-            <meta-data android:name="miuiWidget" android:value="true" />
-            <meta-data android:name="miuiWidgetRefresh" android:value="exposure" />
-            <meta-data android:name="miuiWidgetRefreshMinInterval" android:value="10000" />
-            <intent-filter>
-                <action android:name="miui.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-            </intent-filter>
-        </receiver>
     </application>
 </manifest>

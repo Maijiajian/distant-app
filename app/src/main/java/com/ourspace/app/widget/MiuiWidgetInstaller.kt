@@ -18,8 +18,6 @@ import android.provider.Settings
 object MiuiWidgetInstaller {
     enum class Result { SENT, PERMISSION_REQUIRED, UNSUPPORTED, FAILED }
 
-    enum class Size(val layout: String) { SMALL("2x2"), MEDIUM("4x2"), LARGE("4x4") }
-
     private const val ACTION_INSTALL_WIDGET = "com.miui.home.launcher.action.INSTALL_WIDGET"
     private const val MIUI_HOME = "com.miui.home"
     private const val INSTALL_RECEIVER = "com.miui.home.launcher.InstallWidgetReceiver"
@@ -28,17 +26,8 @@ object MiuiWidgetInstaller {
     private const val SECURITY_CENTER = "com.miui.securitycenter"
     private const val PERM_EDITOR_CLASS = "com.miui.permcenter.permissions.PermissionsEditorActivity"
 
-    private fun providerOf(context: Context, size: Size): ComponentName = ComponentName(
-        context,
-        when (size) {
-            Size.SMALL -> MiuiWidget2x2::class.java
-            Size.MEDIUM -> MiuiWidget4x2::class.java
-            Size.LARGE -> MiuiWidget4x4::class.java
-        }
-    )
-
-    private fun buildIntent(context: Context, size: Size): Intent {
-        val cn = providerOf(context, size)
+    private fun buildIntent(context: Context): Intent {
+        val cn = OurSpaceWidgetProvider.component(context)
         return Intent(ACTION_INSTALL_WIDGET)
             .setClassName(MIUI_HOME, INSTALL_RECEIVER)
             .putExtra("miui.intent.extra.provider_component_name", cn)
@@ -51,7 +40,7 @@ object MiuiWidgetInstaller {
 
     /** 这台手机的桌面支持这种一键添加吗（小米桌面在不在、InstallWidgetReceiver 在不在） */
     fun isSupported(context: Context): Boolean = try {
-        val infos = context.packageManager.queryBroadcastReceivers(buildIntent(context, Size.MEDIUM), 0)
+        val infos = context.packageManager.queryBroadcastReceivers(buildIntent(context), 0)
         !infos.isNullOrEmpty() && infos.any { it.activityInfo?.exported == true }
     } catch (_: Throwable) {
         false
@@ -68,8 +57,8 @@ object MiuiWidgetInstaller {
         false
     }
 
-    fun install(context: Context, size: Size): Result = try {
-        val intent = buildIntent(context, size)
+    fun install(context: Context): Result = try {
+        val intent = buildIntent(context)
         if (!isSupported(context)) {
             Result.UNSUPPORTED
         } else if (!hasShortcutPermission(context)) {
