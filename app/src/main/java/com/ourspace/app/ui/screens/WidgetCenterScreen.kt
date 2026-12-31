@@ -66,6 +66,7 @@ fun WidgetCenterScreen(repo: SpaceRepository, onBack: () -> Unit) {
     val uiTick by repo.uiTick.collectAsState()
     val store = repo.store
     var msg by remember { mutableStateOf("") }
+    var showGuide by remember { mutableStateOf(false) }
 
     CuteBackground {
         Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
@@ -129,7 +130,45 @@ fun WidgetCenterScreen(repo: SpaceRepository, onBack: () -> Unit) {
                     Spacer(Modifier.height(6.dp))
                     Text("1. 点下面的按钮（部分手机要先在桌面长按空白处 → 小组件）\n2. 在列表里找到 OurSpace 拖到桌面\n3. 拖边角可以改大小，小 / 中 / 大自动换布局", color = c.sub, fontSize = 12.sp, lineHeight = 19.sp)
                     Spacer(Modifier.height(10.dp))
-                    CuteButton("添加到桌面", { msg = pinWidget(ctx) }, icon = "📌", modifier = Modifier.fillMaxWidth())
+                    CuteButton("添加到桌面", {
+                        val r = pinWidget(ctx)
+                        msg = r.first
+                        showGuide = r.second
+                    }, icon = "📌", modifier = Modifier.fillMaxWidth())
+                    val widgetCount = remember(uiTick) {
+                        try {
+                            AppWidgetManager.getInstance(ctx)
+                                .getAppWidgetIds(ComponentName(ctx, OurSpaceWidgetProvider::class.java)).size
+                        } catch (e: Exception) {
+                            0
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        if (widgetCount > 0) "✅ 桌面上已经有 $widgetCount 个 OurSpace 小组件" else "还没添加到桌面（点上面按钮或用下面的手动步骤）",
+                        color = if (widgetCount > 0) Color(0xFF4ED49A) else c.sub, fontSize = 11.sp
+                    )
+                    if (showGuide) {
+                        Spacer(Modifier.height(8.dp))
+                        Box(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                .background(Color(0x33FFD27A)).padding(10.dp)
+                        ) {
+                            Column {
+                                Text("这个桌面（启动器）不支持一键添加，请手动加：", color = c.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    "1. 回到手机桌面，长按空白处\n2. 点「小工具 / 窗口小工具 / 卡片 / 添加工具」（不同品牌名字不一样）\n3. 找到「OurSpace 桌面小组件」，按住拖到桌面\n4. 拖边角可以改大小：2×2 只显示天数，4×2 显示天数+三栏，4×4 最完整",
+                                    color = c.text, fontSize = 11.sp, lineHeight = 18.sp
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                CuteButton("回到桌面试试", {
+                                    val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    try { ctx.startActivity(i) } catch (e: Exception) { }
+                                }, gradient = false, small = true)
+                            }
+                        }
+                    }
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         CuteButton("立即刷新组件", {
@@ -159,15 +198,23 @@ fun WidgetCenterScreen(repo: SpaceRepository, onBack: () -> Unit) {
     }
 }
 
-private fun pinWidget(ctx: Context): String {
+/** 返回（提示文字, 是否要显示手动指引） */
+private fun pinWidget(ctx: Context): Pair<String, Boolean> {
     return try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val mgr = AppWidgetManager.getInstance(ctx)
+            val supported = mgr.isRequestPinAppWidgetSupported
+            if (!supported) {
+                return "这个手机桌面不支持一键添加，按下面的步骤手动加" to true
+            }
             val ok = mgr.requestPinAppWidget(ComponentName(ctx, OurSpaceWidgetProvider::class.java), null, null)
-            if (ok) "已请求添加到桌面（在弹出的窗口里点「添加」）" else "当前桌面不支持一键添加，请长按桌面 → 小组件 → OurSpace"
-        } else "请长按桌面 → 小组件 → OurSpace"
+            if (ok) "已弹出「添加到桌面」窗口，点「添加」即可" to false
+            else "没能弹出一键添加窗口，按下面的步骤手动加" to true
+        } else {
+            "Android 8 以下不支持一键添加，请长按桌面 → 小工具 → OurSpace 桌面小组件" to true
+        }
     } catch (e: Exception) {
-        "请在桌面长按空白处 → 小组件 → OurSpace"
+        "请在桌面长按空白处 → 小工具 → OurSpace 桌面小组件" to true
     }
 }
 

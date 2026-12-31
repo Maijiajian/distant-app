@@ -182,6 +182,8 @@ class SpaceRepository(app: Application) {
         }
         // 启动后自动检查新版本（节流 6 小时）
         autoCheckUpdate()
+        // 打开 App 时顺手把桌面小组件刷新一遍（拿到最新数据）
+        scope.launch { runCatching { com.ourspace.app.widget.OurSpaceWidgetProvider.updateAll(app) } }
     }
 
     private fun loadState() {

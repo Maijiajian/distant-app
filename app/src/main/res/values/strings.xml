@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">OurSpace</string>
-    <string name="widget_name">OurSpace 纪念日</string>
+    <string name="widget_name">OurSpace 桌面小组件</string>
+    <string name="widget_desc">纪念日天数、见面倒计时、双方电量、天气、异地距离和轻互动</string>
 </resources>

@@ -48,7 +48,15 @@ data class WidgetSnapshot(
     val weatherTemp: String = "",
     val weatherCity: String = "",
     val lastTouch: String = "",
-    val lastUpdated: Long = 0
+    /** 中尺寸那一行小字，例如「还有 37 天见面」 */
+    val meetLabel: String = "",
+    val lastUpdated: Long = 0,
+    /** 我所在城市的天气（温度 / 描述） */
+    val myTemp: String = "",
+    val myDesc: String = "",
+    /** 对方城市的天气 */
+    val taTemp: String = "",
+    val taDesc: String = ""
 )
 
 object WidgetData {
@@ -136,13 +144,32 @@ object WidgetData {
         val distance = if (a != null && b != null && mine.mode == "exact" && theirs.mode == "exact") {
             Geo.formatDistance(Geo.distanceKm(a.lat, a.lon, b.lat, b.lon))
         } else ""
-        // 天气：用本地缓存（最近一次拉到的），没有就留空
-        val w: WeatherInfo? = WeatherRepo.cached(store).values.maxByOrNull { it.ts }
+        // 天气：用本地缓存，按城市匹配（我这台 / 对方那台各取各的），没有就留空
+        val cache: Map<String, WeatherInfo> = WeatherRepo.cached(store)
+        fun weatherFor(city: String): WeatherInfo? {
+            if (city.isBlank()) return null
+            return cache.entries.firstOrNull { it.key.contains(city) || city.contains(it.key) }?.value
+                ?: cache.values.firstOrNull { it.city.isNotBlank() && (city.contains(it.city) || it.city.contains(city)) }
+        }
+        val mineW = weatherFor(snap.meCity) ?: cache.values.maxByOrNull { it.ts }
+        val taW = weatherFor(snap.taCity)
         return snap.copy(
             distanceText = distance,
-            weatherEmoji = w?.emoji ?: "",
-            weatherTemp = w?.let { "${it.temp.toInt()}° ${it.desc}" } ?: "",
-            weatherCity = w?.city ?: ""
+            meetLabel = snap.nextMeetDays?.let { d ->
+                when {
+                    d > 1 -> "还有 $d 天见面"
+                    d == 1 -> "明天见面"
+                    d == 0 -> "今天见面"
+                    else -> "见面日已过 ${-d} 天"
+                }
+            } ?: "",
+            weatherEmoji = mineW?.emoji ?: "",
+            weatherTemp = mineW?.let { "${it.temp.toInt()}° ${it.desc}" } ?: "",
+            weatherCity = mineW?.city ?: "",
+            myTemp = mineW?.let { "${it.temp.toInt()}°C" } ?: "--°C",
+            myDesc = mineW?.let { listOf(it.desc, if (it.code != 0) "" else "").filter { s -> s.isNotBlank() }.joinToString(" ") } ?: "",
+            taTemp = taW?.let { "${it.temp.toInt()}°C" } ?: "--°C",
+            taDesc = taW?.desc ?: ""
         )
     }
 
