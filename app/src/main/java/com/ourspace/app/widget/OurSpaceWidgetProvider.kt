@@ -21,17 +21,20 @@ import kotlinx.coroutines.launch
  * 左右两颗星球角色（自绘像素画）、底部三栏信息（我的城市天气 / 距离见面 / TA 城市天气）。
  * 小 / 中 / 大三种尺寸自动切换布局；数据全部是真实同步来的，拿不到就留空，不编假数据。
  */
-class OurSpaceWidgetProvider : AppWidgetProvider() {
+open class OurSpaceWidgetProvider : AppWidgetProvider() {
+
+    /** 小米澎湃小部件是固定格子，子类在这里固定用哪套布局；标准 AppWidget 返回 null 走系统尺寸 */
+    protected open fun forcedSize(): String? = null
 
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        appWidgetIds.forEach { id -> updateWidget(context, appWidgetManager, id) }
+        appWidgetIds.forEach { id -> updateWidget(context, appWidgetManager, id, forcedSize()) }
     }
 
     override fun onAppWidgetOptionsChanged(
         context: Context, appWidgetManager: AppWidgetManager, appWidgetId: Int, newOptions: android.os.Bundle
     ) {
         super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
-        updateWidget(context, appWidgetManager, appWidgetId)
+        updateWidget(context, appWidgetManager, appWidgetId, forcedSize())
     }
 
     override fun onEnabled(context: Context) {
@@ -40,6 +43,11 @@ class OurSpaceWidgetProvider : AppWidgetProvider() {
     }
 
     override fun onReceive(context: Context, intent: Intent) {
+        // 小米澎湃小部件曝光刷新走的是私有 action，super 不认，这里自己接
+        if (intent.action == ACTION_MIUI_UPDATE) {
+            updateAll(context)
+            return
+        }
         super.onReceive(context, intent)
         when (intent.action) {
             ACTION_REFRESH -> updateAll(context)
@@ -74,22 +82,48 @@ class OurSpaceWidgetProvider : AppWidgetProvider() {
         const val ACTION_REFRESH = "com.ourspace.app.WIDGET_REFRESH"
         const val ACTION_TOUCH = "com.ourspace.app.WIDGET_TOUCH"
         const val EXTRA_KIND = "kind"
+        const val ACTION_MIUI_UPDATE = "miui.appwidget.action.APPWIDGET_UPDATE"
+
+        /** 我们注册的全部小组件（标准 AppWidget + 小米澎湃三种尺寸），第二个值是固定布局（null = 按尺寸自适应） */
+        fun widgetComponents(context: Context): List<Pair<ComponentName, String?>> = listOf(
+            ComponentName(context, OurSpaceWidgetProvider::class.java) to null,
+            ComponentName(context, MiuiWidget2x2::class.java) to "small",
+            ComponentName(context, MiuiWidget4x2::class.java) to "medium",
+            ComponentName(context, MiuiWidget4x4::class.java) to "large",
+        )
+
+        fun totalWidgetCount(context: Context): Int {
+            val mgr = AppWidgetManager.getInstance(context) ?: return 0
+            return widgetComponents(context).sumOf { (cn, _) ->
+                try {
+                    mgr.getAppWidgetIds(cn).size
+                } catch (_: Exception) {
+                    0
+                }
+            }
+        }
 
         fun updateAll(context: Context) {
             try {
                 val mgr = AppWidgetManager.getInstance(context) ?: return
-                val ids = mgr.getAppWidgetIds(ComponentName(context, OurSpaceWidgetProvider::class.java))
-                ids.forEach { id -> updateWidget(context, mgr, id) }
+                widgetComponents(context).forEach { (cn, size) ->
+                    val ids = try {
+                        mgr.getAppWidgetIds(cn)
+                    } catch (_: Exception) {
+                        IntArray(0)
+                    }
+                    ids.forEach { id -> updateWidget(context, mgr, id, size) }
+                }
                 LocalStore(context).widgetLastRefreshAt = System.currentTimeMillis()
             } catch (_: Exception) {
             }
         }
 
-        private fun updateWidget(context: Context, mgr: AppWidgetManager, widgetId: Int) {
+        private fun updateWidget(context: Context, mgr: AppWidgetManager, widgetId: Int, forcedSize: String? = null) {
             try {
                 val store = LocalStore(context)
                 val s = WidgetData.snapshot(context)
-                val layout = when (WidgetData.sizeOf(context, mgr, widgetId)) {
+                val layout = when (forcedSize ?: WidgetData.sizeOf(context, mgr, widgetId)) {
                     "large" -> R.layout.widget_large
                     "medium" -> R.layout.widget_ourspace
                     else -> R.layout.widget_small

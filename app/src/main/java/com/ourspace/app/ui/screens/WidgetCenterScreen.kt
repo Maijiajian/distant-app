@@ -51,6 +51,7 @@ import com.ourspace.app.ui.components.PillTag
 import com.ourspace.app.ui.components.ScreenHeader
 import com.ourspace.app.ui.components.Stickers
 import com.ourspace.app.ui.theme.LocalCute
+import com.ourspace.app.widget.MiuiWidgetInstaller
 import com.ourspace.app.widget.OurSpaceWidgetProvider
 import com.ourspace.app.widget.TouchKinds
 import com.ourspace.app.widget.WidgetData
@@ -135,12 +136,72 @@ fun WidgetCenterScreen(repo: SpaceRepository, onBack: () -> Unit) {
                         msg = r.first
                         showGuide = r.second
                     }, icon = "📌", modifier = Modifier.fillMaxWidth())
-                    val widgetCount = remember(uiTick) {
-                        try {
-                            AppWidgetManager.getInstance(ctx)
-                                .getAppWidgetIds(ComponentName(ctx, OurSpaceWidgetProvider::class.java)).size
-                        } catch (e: Exception) {
-                            0
+                    val widgetCount = remember(uiTick) { OurSpaceWidgetProvider.totalWidgetCount(ctx) }
+
+                    // 小米 / HyperOS 桌面：走小米桌面自己的通道直接装到桌面，不用去小部件中心里翻
+                    val miuiSupported = remember(uiTick) { MiuiWidgetInstaller.isSupported(ctx) }
+                    var needPerm by remember { mutableStateOf(false) }
+                    if (miuiSupported) {
+                        Spacer(Modifier.height(10.dp))
+                        Box(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                .background(Color(0x3322D3EE)).padding(10.dp)
+                        ) {
+                            Column {
+                                Text(
+                                    "检测到小米 / HyperOS 桌面：可以直接一键装到桌面",
+                                    color = c.text, fontSize = 12.sp, fontWeight = FontWeight.Bold
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    "选一个尺寸，点了就落到桌面（不用去小部件中心里找）",
+                                    color = c.sub, fontSize = 11.sp
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf(
+                                        Triple(MiuiWidgetInstaller.Size.SMALL, "2×2", "small"),
+                                        Triple(MiuiWidgetInstaller.Size.MEDIUM, "4×2", "medium"),
+                                        Triple(MiuiWidgetInstaller.Size.LARGE, "4×4", "large")
+                                    ).forEach { (size, label, _) ->
+                                        CuteButton(label, {
+                                            msg = when (MiuiWidgetInstaller.install(ctx, size)) {
+                                                MiuiWidgetInstaller.Result.SENT -> {
+                                                    needPerm = false
+                                                    "已经发给小米桌面（$label），回桌面看看"
+                                                }
+                                                MiuiWidgetInstaller.Result.PERMISSION_REQUIRED -> {
+                                                    needPerm = true
+                                                    "还差「桌面快捷方式」权限，点下面的按钮去开"
+                                                }
+                                                MiuiWidgetInstaller.Result.UNSUPPORTED -> {
+                                                    needPerm = false
+                                                    "这个桌面不支持一键添加，用上面的按钮或手动步骤"
+                                                }
+                                                else -> "一键添加失败，用上面的按钮或手动步骤"
+                                            }
+                                        }, gradient = false, small = true)
+                                    }
+                                }
+                                if (needPerm) {
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        "小米桌面要先允许「桌面快捷方式」：点下面按钮去权限页打开（其他权限 → 桌面快捷方式），回来再点一次上面的尺寸按钮。",
+                                        color = c.accent, fontSize = 11.sp, lineHeight = 17.sp
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    CuteButton("去开启「桌面快捷方式」", {
+                                        try {
+                                            ctx.startActivity(
+                                                MiuiWidgetInstaller.permissionSettingsIntent(ctx)
+                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            )
+                                        } catch (e: Exception) {
+                                            msg = "打不开权限页，请手动：设置 → 应用设置 → OurSpace → 权限"
+                                        }
+                                    }, small = true)
+                                }
+                            }
                         }
                     }
                     Spacer(Modifier.height(6.dp))
@@ -226,7 +287,6 @@ private fun widgetDiag(ctx: Context, repo: SpaceRepository): String {
         val ours = ComponentName(ctx, OurSpaceWidgetProvider::class.java)
         val providers = try { mgr.installedProviders } catch (e: Exception) { emptyList() }
         val mine = providers.firstOrNull { it.provider == ours }
-        val ids = try { mgr.getAppWidgetIds(ours) } catch (e: Exception) { IntArray(0) }
         val pinSupported = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try { mgr.isRequestPinAppWidgetSupported } catch (e: Exception) { false }
         } else false
@@ -246,9 +306,24 @@ private fun widgetDiag(ctx: Context, repo: SpaceRepository): String {
         }
         if (mine != null) {
             sb.append("  名称：").append(mine.loadLabel(ctx.packageManager) ?: "-").append("\n")
-            sb.append("  最小尺寸：").append(mine.minWidth).append("×").append(mine.minHeight).append("dp\n")
+            val dens = ctx.resources.displayMetrics.density.takeIf { it > 0.1f } ?: 1f
+            sb.append("  最小尺寸：").append((mine.minWidth / dens).toInt()).append("×")
+                .append((mine.minHeight / dens).toInt()).append("dp\n")
         }
-        sb.append("桌面上已添加的 OurSpace 小组件数量：").append(ids.size).append("\n")
+        sb.append("小米桌面一键添加通道：")
+        sb.append(if (MiuiWidgetInstaller.isSupported(ctx)) "✅ 支持" else "— 这台桌面没有该通道").append("\n")
+        if (MiuiWidgetInstaller.isSupported(ctx)) {
+            sb.append("  「桌面快捷方式」权限（AppOps 10017）：")
+                .append(if (MiuiWidgetInstaller.hasShortcutPermission(ctx)) "已授权" else "未授权（要先去权限页打开）").append("\n")
+        }
+        val miuiProviders = try {
+            providers.count { it.provider.packageName == ctx.packageName }
+        } catch (e: Exception) {
+            0
+        }
+        sb.append("我们注册的小组件数量：").append(OurSpaceWidgetProvider.widgetComponents(ctx).size)
+            .append("（系统读到 ").append(miuiProviders).append(" 个）\n")
+        sb.append("桌面上已添加的 OurSpace 小组件数量：").append(OurSpaceWidgetProvider.totalWidgetCount(ctx)).append("\n")
         sb.append("系统支持「一键添加到桌面」：").append(if (pinSupported) "是" else "否").append("\n")
         sb.append("手机：").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)
             .append(" / Android ").append(Build.VERSION.RELEASE).append("\n")

@@ -1,8 +1,8 @@
 {
-  "version": "1.3.24",
-  "size": 24198940,
-  "apk": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.24/OurSpace-v1.3.24.apk",
-  "mirror": "https://maijiajian.github.io/distant-app/release/OurSpace-v1.3.24.apk",
+  "version": "1.3.25",
+  "size": 24202176,
+  "apk": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.25/OurSpace-v1.3.25.apk",
+  "mirror": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.25/OurSpace-v1.3.25.apk",
   "page": "https://maijiajian.github.io/distant-app/",
-  "notes": "OurSpace v1.3.24（自动构建发布 ✅）覆盖安装即可，聊天 / 照片 / 空间数据都会保留"
+  "notes": "OurSpace v1.3.25：小米 HyperOS / 澎湃桌面适配——新增 3 个「澎湃小部件」声明（2×2 / 4×2 / 4×4，miuiWidget=true，系统小部件列表才认），并在「桌面小组件」里加了一条小米桌面专属的一键直装通道（点了直接落到桌面，不用在小部件中心里翻；缺「桌面快捷方式」权限会带你一键去开）。自检里也能看到这条通道和权限状态"
 }

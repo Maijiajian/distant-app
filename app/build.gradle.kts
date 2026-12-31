@@ -16,8 +16,8 @@ android {
         applicationId = "com.ourspace.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 28
-        versionName = "1.3.24"
+        versionCode = 29
+        versionName = "1.3.25"
         vectorDrawables { useSupportLibrary = true }
         // 视频通信用到的 WebRTC 原生库：只打手机需要的两种 ABI，避免 APK 变成 50MB
         ndk {

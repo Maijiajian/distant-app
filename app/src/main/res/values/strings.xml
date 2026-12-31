@@ -3,4 +3,7 @@
     <string name="app_name">OurSpace</string>
     <string name="widget_name">OurSpace 桌面小组件</string>
     <string name="widget_desc">纪念日天数、见面倒计时、双方电量、天气、异地距离和轻互动</string>
+    <string name="widget_name_2x2">OurSpace 桌面小组件 · 2×2</string>
+    <string name="widget_name_4x2">OurSpace 桌面小组件 · 4×2</string>
+    <string name="widget_name_4x4">OurSpace 桌面小组件 · 4×4</string>
 </resources>
