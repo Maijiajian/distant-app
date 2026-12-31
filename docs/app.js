@@ -6,7 +6,7 @@
   'use strict';
   var C = globalThis.OSCore;
   // 网页版版本号：和 Android 包版本同步递增，用来确认自己打开的是不是最新版
-  var APP_VER = '1.3.28';
+  var APP_VER = '1.3.29';
   var $app = document.getElementById('app');
   var $toasts = document.getElementById('toasts');
   var $hearts = document.getElementById('hearts');
@@ -80,7 +80,7 @@
     localVideo: null, vidAsm: {}, vidUrls: {}, vidRequested: {}, vidSent: {},
     mapZoom: null, lastViewKey: '', pendingInvite: '',
     adminPwd: LS.get('os.adminPwd', ''), adminRegAt: 0, spaceNo: '',
-    filmFrames: {}, filmCapAt: 0, filmCardUrl: '', filmCardName: '',
+    filmFrames: {}, filmCapAt: 0, filmCardUrl: '', filmCardName: '', watchMs: 0, filmLooped: false, filmBestGap: 1e9,
     filmAligned: true, filmDriftBad: 0, filmLastSeekAt: 0, vidBudget: 1100000, vidCredit: 0, vidTickAt: 0
   };
   if (!S.id.nickname) S.id.nickname = '';
@@ -605,6 +605,7 @@
         break;
       case 'rtc_offer':
       case 'rtc_answer':
+      case 'rtc_need':
       case 'rtc_ice':
       case 'rtc_bye':
         onRtcSignal(m.type, m.text || '');
@@ -618,13 +619,20 @@
   var CALL = {
     pc: null, local: null, remote: null, cam: false, mic: false, front: true,
     conn: '', err: '', pendingIce: [], remoteSet: false, active: false,
+    videoTrack: null, audioTrack: null, offering: false, remoteCam: false,
     pip: null, minimized: false, x: null, y: null, showSelf: true, selfNode: null, videoNode: null,
     audioUnlocked: false, movieVol: 1, touchBarShown: false
   };
   var RTC_ICE = [
     { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
     { urls: 'stun:stun.qq.com:3478' },
-    { urls: 'stun:stun.miwifi.com:3478' }
+    { urls: 'stun:stun.miwifi.com:3478' },
+    { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+    { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
+    { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
+    { urls: 'turn:relay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+    { urls: 'turn:relay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
   ];
   function rtcSupported() {
     return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && globalThis.RTCPeerConnection);
@@ -643,7 +651,12 @@
     sendRoom('touch', kind || 'heart');
     toast('已' + touchLabel(kind || 'heart') + ' 💗', 1600);
   }
-  function callEnsurePc() {
+  /* 谁 userId 小谁主叫：双方同时点摄像头也不会互抢 offer（跟 App 端同一套规矩） */
+  function iAmOfferer() {
+    var partner = (S.space && S.space.partnerId) || '';
+    return !partner || (S.id.userId < partner);
+  }
+  function callEnsurePc(offerer) {
     if (!rtcSupported()) {
       CALL.err = '这个浏览器不支持视频通话（请用 Chrome / Edge / Safari 新版）';
       toast(CALL.err, 3600);
@@ -668,11 +681,16 @@
       CALL.active = true;
       callBuildPip();
       if (CALL.videoNode) { try { CALL.videoNode.srcObject = stream; CALL.videoNode.play().catch(function () { }); } catch (e) { } }
-      var hasVideo = stream.getVideoTracks().length > 0;
-      CALL.remoteCam = hasVideo;
+      CALL.remoteCam = stream.getVideoTracks().length > 0;
       callRenderUi();
       scheduleRender();
     };
+    if (offerer) {
+      try {
+        pc.addTransceiver('video', { direction: 'sendrecv' });
+        pc.addTransceiver('audio', { direction: 'sendrecv' });
+      } catch (e) { }
+    }
     return pc;
   }
   async function callGetMedia(cam, mic) {
@@ -686,11 +704,24 @@
       new Promise(function (_, rej) { setTimeout(function () { rej(new Error('等权限超时（请在地址栏允许摄像头/麦克风后重试）')); }, 20000); })
     ]);
   }
-  function callStopLocalTracks(kind) {
-    if (!CALL.local) return;
-    CALL.local.getTracks().forEach(function (t) {
-      if (!kind || t.kind === kind) { try { t.stop(); } catch (e) { } CALL.local.removeTrack(t); }
-    });
+  /* 把本地轨贴到已经协商好的 transceiver 上（不新增 m-line，也不用重新 offer） */
+  function callAttachTracks() {
+    var pc = CALL.pc;
+    if (!pc || !pc.getTransceivers) return;
+    try {
+      pc.getTransceivers().forEach(function (t) {
+        var kind = (t.receiver && t.receiver.track && t.receiver.track.kind) || '';
+        if (kind === 'video' && CALL.videoTrack) { try { t.sender.replaceTrack(CALL.videoTrack); t.direction = 'sendrecv'; } catch (e) { } }
+        if (kind === 'audio' && CALL.audioTrack) { try { t.sender.replaceTrack(CALL.audioTrack); t.direction = 'sendrecv'; } catch (e) { } }
+      });
+    } catch (e) { }
+  }
+  async function callStartOrNegotiate() {
+    var pc = CALL.pc;
+    if (!pc) return;
+    if (CALL.remoteSet) { callAttachTracks(); return; }
+    if (iAmOfferer()) { callAttachTracks(); await callRenegotiate(); }
+    else sendRoom('rtc_need', '');
   }
   async function callSetCam(on) {
     if (on && !rtcSupported()) { CALL.err = '这个浏览器不支持视频通话'; callRenderUi(); return; }
@@ -698,19 +729,27 @@
       if (on) {
         var s = await callGetMedia(true, false);
         if (!s) return;
-        var pc = callEnsurePc();
+        CALL.videoTrack = s.getVideoTracks()[0] || null;
         CALL.local = CALL.local || new MediaStream();
-        s.getTracks().forEach(function (t) { CALL.local.addTrack(t); pc.addTrack(t, CALL.local); });
+        if (CALL.videoTrack) CALL.local.addTrack(CALL.videoTrack);
+        callEnsurePc(iAmOfferer());
         CALL.cam = true; CALL.active = true; CALL.err = '';
         callBuildPip();
-        await callRenegotiate();
+        await callStartOrNegotiate();
       } else {
-        var pc2 = CALL.pc;
-        if (CALL.local) {
-          CALL.local.getVideoTracks().forEach(function (t) { try { pc2 && pc2.removeTrack(t.sender); } catch (e) { } t.stop(); CALL.local.removeTrack(t); });
+        if (CALL.videoTrack) {
+          try { CALL.pc && callAttachTracks(); } catch (e) { }
+          try {
+            CALL.pc && CALL.pc.getTransceivers().forEach(function (t) {
+              var kind = (t.receiver && t.receiver.track && t.receiver.track.kind) || '';
+              if (kind === 'video') t.sender.replaceTrack(null);
+            });
+          } catch (e) { }
+          try { CALL.videoTrack.stop(); } catch (e) { }
+          try { CALL.local && CALL.local.removeTrack(CALL.videoTrack); } catch (e) { }
+          CALL.videoTrack = null;
         }
         CALL.cam = false;
-        if (!CALL.mic) await callNegotiateOrEnd(); else await callRenegotiate();
       }
     } catch (e) {
       CALL.cam = false;
@@ -724,18 +763,26 @@
       if (on) {
         var s = await callGetMedia(false, true);
         if (!s) return;
-        var pc = callEnsurePc();
+        CALL.audioTrack = s.getAudioTracks()[0] || null;
         CALL.local = CALL.local || new MediaStream();
-        s.getTracks().forEach(function (t) { CALL.local.addTrack(t); pc.addTrack(t, CALL.local); });
+        if (CALL.audioTrack) CALL.local.addTrack(CALL.audioTrack);
+        callEnsurePc(iAmOfferer());
         CALL.mic = true; CALL.active = true; CALL.err = '';
         callBuildPip();
-        await callRenegotiate();
+        await callStartOrNegotiate();
       } else {
-        if (CALL.local) {
-          CALL.local.getAudioTracks().forEach(function (t) { try { CALL.pc && CALL.pc.removeTrack(t.sender); } catch (e) { } t.stop(); CALL.local.removeTrack(t); });
+        if (CALL.audioTrack) {
+          try {
+            CALL.pc && CALL.pc.getTransceivers().forEach(function (t) {
+              var kind = (t.receiver && t.receiver.track && t.receiver.track.kind) || '';
+              if (kind === 'audio') t.sender.replaceTrack(null);
+            });
+          } catch (e) { }
+          try { CALL.audioTrack.stop(); } catch (e) { }
+          try { CALL.local && CALL.local.removeTrack(CALL.audioTrack); } catch (e) { }
+          CALL.audioTrack = null;
         }
         CALL.mic = false;
-        if (!CALL.cam) await callNegotiateOrEnd(); else await callRenegotiate();
       }
     } catch (e) {
       CALL.mic = false;
@@ -754,41 +801,61 @@
   async function callRenegotiate() {
     var pc = CALL.pc;
     if (!pc) return;
+    if (!iAmOfferer()) { sendRoom('rtc_need', ''); return; }
+    if (CALL.offering) return;
+    CALL.offering = true;
     try {
+      if (pc.signalingState && pc.signalingState !== 'stable') { CALL.offering = false; return; }
       var offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
+      CALL.offering = false;
       sendRoom('rtc_offer', JSON.stringify({ type: 'offer', sdp: offer.sdp }));
-    } catch (e) { CALL.err = '通话连接失败：' + (e.message || ''); callRenderUi(); }
-  }
-  async function callNegotiateOrEnd() {
-    if (CALL.cam || CALL.mic) return;
-    callHangUp(false);
+    } catch (e) {
+      CALL.offering = false;
+      CALL.err = '通话连接失败：' + (e.message || '');
+      callRenderUi();
+    }
   }
   async function onRtcSignal(type, text) {
     var data = null;
     try { data = JSON.parse(text); } catch (e) { data = null; }
     if (type === 'rtc_bye') { callRemoteHungUp(); return; }
     if (!rtcSupported()) return;
-    var pc = callEnsurePc();
-    if (!pc) return;
     try {
+      if (type === 'rtc_need') {
+        if (iAmOfferer() && (CALL.cam || CALL.mic || CALL.active)) {
+          callEnsurePc(true);
+          callAttachTracks();
+          await callRenegotiate();
+        }
+        return;
+      }
+      if (type === 'rtc_offer' && iAmOfferer()) return; // 我才是主叫方，忽略对方抢发的 offer
       if (type === 'rtc_offer') {
+        var pc = callEnsurePc(false);
+        if (!pc) return;
         CALL.active = true;
         await pc.setRemoteDescription({ type: 'offer', sdp: data && data.sdp });
         CALL.remoteSet = true;
         callFlushIce();
+        callAttachTracks();
         var ans = await pc.createAnswer();
         await pc.setLocalDescription(ans);
         sendRoom('rtc_answer', JSON.stringify({ type: 'answer', sdp: ans.sdp }));
         callBuildPip();
         callRenderUi();
-      } else if (type === 'rtc_answer') {
-        await pc.setRemoteDescription({ type: 'answer', sdp: data && data.sdp });
-        CALL.remoteSet = true;
-        callFlushIce();
-      } else if (type === 'rtc_ice') {
-        if (!CALL.remoteSet) CALL.pendingIce.push(data);
-        else await pc.addIceCandidate(data);
+      } else {
+        var pc2 = CALL.pc || callEnsurePc(iAmOfferer());
+        if (!pc2) return;
+        if (type === 'rtc_answer') {
+          await pc2.setRemoteDescription({ type: 'answer', sdp: data && data.sdp });
+          CALL.remoteSet = true;
+          callFlushIce();
+          callAttachTracks();
+        } else if (type === 'rtc_ice') {
+          if (!CALL.remoteSet) CALL.pendingIce.push(data);
+          else await pc2.addIceCandidate(data);
+        }
       }
     } catch (e) { CALL.err = '接听失败：' + (e.message || ''); callRenderUi(); }
   }
@@ -809,8 +876,11 @@
   }
   function callTeardown() {
     try { CALL.local && CALL.local.getTracks().forEach(function (t) { t.stop(); }); } catch (e) { }
+    try { CALL.videoTrack && CALL.videoTrack.stop(); } catch (e) { }
+    try { CALL.audioTrack && CALL.audioTrack.stop(); } catch (e) { }
     try { CALL.pc && CALL.pc.close(); } catch (e) { }
     CALL.local = null; CALL.remote = null; CALL.pc = null; CALL.cam = false; CALL.mic = false;
+    CALL.videoTrack = null; CALL.audioTrack = null; CALL.offering = false;
     CALL.active = false; CALL.conn = ''; CALL.remoteSet = false; CALL.pendingIce = [];
     CALL.remoteCam = false;
     if (CALL.pip && CALL.pip.parentNode) CALL.pip.parentNode.removeChild(CALL.pip);
@@ -1965,6 +2035,10 @@
     if (now - (S.filmCapAt || 0) < 4000) return;
     S.filmCapAt = now;
     var id = filmRecordIdOf(r);
+    var mid = (isFinite(v.duration) && v.duration > 0) ? v.duration / 2 : v.currentTime;
+    var gap = Math.abs(v.currentTime - mid);
+    if (gap > (S.filmBestGap == null ? 1e9 : S.filmBestGap)) return;
+    S.filmBestGap = gap;
     try {
       var cw = 900;
       var ch = Math.round(cw * v.videoHeight / v.videoWidth);
@@ -2324,7 +2398,7 @@
     var eb = r.endedBy || [];
     if (eb.indexOf(S.id.userId) < 0) return;
     if (!eb.some(function (u) { return u !== S.id.userId; })) return;
-    addFilmRecord(Object.assign({}, r, { watchedBoth: true, watchedSec: Math.round((S.durSec || 0) * 1000) }));
+    addFilmRecord(Object.assign({}, r, { watchedBoth: true, watchedSec: (S.watchMs || 0) || Math.round((S.durSec || 0) * 1000) }));
     scheduleRender();
   }
   function filmEndHtml(full) {
@@ -2338,7 +2412,7 @@
     return '<div class="film-end' + (full ? ' full' : '') + '"><div class="fe-card">' +
       '<div class="fe-emoji">🎬</div><div class="fe-t">观看完成</div><div class="fe-en">Viewing Completed</div>' +
       '<div class="fe-name">' + esc(r.title || '一起看') + '</div>' +
-      '<div class="fe-meta">一起看了 ' + fmtTime(Math.round(S.durSec || 0)) + ' · ' + C.todayStr() + '</div>' +
+      '<div class="fe-meta">一起看了 ' + fmtTime(Math.round((S.watchMs || 0) / 1000) || Math.round(S.durSec || 0)) + ' · ' + C.todayStr() + '</div>' +
       '<div class="fe-note">' + (both ? '你们一起看完啦，已经把这次观影收进纪念册 ❤️' : 'TA 还在看，看完就一起生成纪念卡 🍿') + '</div>' +
       '<div class="row wrap mt10" style="justify-content:center">' +
       '<button class="btn sm" data-act="film-replay">▶️ 重新播放</button>' +
@@ -2352,11 +2426,12 @@
     if (!r || !r.active) return;
     addFilmRecord(Object.assign({}, r, {
       watchedBoth: (r.endedBy || []).some(function (u) { return u !== S.id.userId; }),
-      watchedSec: Math.round((S.durSec || 0) * 1000)
+      watchedSec: (S.watchMs || 0) || Math.round((S.durSec || 0) * 1000)
     }));
     var who = r.actor === S.id.userId ? '我' : nickOf(r.actor);
     filmOp(function (b) { return Object.assign({}, b, { active: false, playing: false, posMs: 0, finishedBy: S.id.userId }); }, true);
     S.cinemaFull = false; S.keepNode = null; S.keepNodeKey = ''; S.filmErr = '';
+    S.watchMs = 0; S.filmLooped = false; S.filmBestGap = 1e9;
     if (S.hls) { try { S.hls.destroy(); } catch (e) { } S.hls = null; }
     if (CALL.active) callHangUp(true);
     if (S.localVideo && r.videoId === S.localVideo.id) {
@@ -2471,8 +2546,13 @@
     });
     v.addEventListener('waiting', function () { if (S.space) sendRoom('buffering'); });
     v.addEventListener('ended', function () {
+      // 播完直接循环，不弹「观看完成」（只有用户自己点结束才进结束态）
       var cur = S.state.filmRoom;
-      if (cur && cur.active) filmMarkEnded();
+      if (cur && cur.active) {
+        filmOp(function (b) { return Object.assign({}, b, { posMs: 0, anchorTs: Date.now(), playing: true, ended: false }); });
+        try { v.currentTime = 0; v.play(); } catch (e) { }
+        S.filmLooped = true;
+      }
       scheduleRender();
     });
     var src = '';

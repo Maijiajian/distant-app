@@ -664,8 +664,8 @@ class SyncEngine(private val repo: SpaceRepository) {
                             val name = repo.partnerProfile()?.nickname ?: "TA"
                             repo.toasts.tryEmit("$name 来一起看啦 💗")
                         }
-                        // 视频通话信令（offer / answer / ice / bye）
-                        "rtc_offer", "rtc_answer", "rtc_ice", "rtc_bye" ->
+                        // 视频通话信令（offer / answer / ice / need / bye）
+                        "rtc_offer", "rtc_answer", "rtc_ice", "rtc_need", "rtc_bye" ->
                             repo.call.onSignal(msg.type, msg.from, msg.text)
                         // 桌面小组件的轻互动（摸头 / 爱心 / 抱抱 / 戳一戳 / 想你了 / 自定义短句）
                         "touch" -> {

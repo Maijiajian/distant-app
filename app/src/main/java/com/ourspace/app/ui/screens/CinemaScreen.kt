@@ -718,8 +718,9 @@ fun FilmCardPreviewDialog(repo: SpaceRepository, r: FilmRecord, onDismiss: () ->
         // 先把缺的画面补上（有就跳过）
         var frame = repo.filmFrame(r.id)
         if (frame == null && r.url.isNotBlank()) {
+            val midMs = (r.durationSec * 1000 / 2).coerceAtLeast(2000)
             val grabbed = withContext(Dispatchers.IO) {
-                grabVideoFrame(ctx, runCatching { Uri.parse(r.url) }.getOrNull(), 5000)
+                grabVideoFrame(ctx, runCatching { Uri.parse(r.url) }.getOrNull(), midMs)
             }
             if (grabbed != null) {
                 repo.saveFilmFrame(r.id, grabbed)
@@ -855,6 +856,12 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
     var playing by remember { mutableStateOf(false) }
     var posMs by remember { mutableStateOf(0L) }
     var durMs by remember { mutableStateOf(0L) }
+    /** 真正在播放的累计时长（只统计 isPlaying 的时间），用来显示「已看」和写进观影记录 */
+    var watchMs by remember { mutableStateOf(0L) }
+    /** 循环回卷标记：到片尾就把房间进度归零，两边一起从头再来 */
+    var looped by remember { mutableStateOf(false) }
+    /** 已抓到的最接近「影片正中」的一帧（纪念卡封面要用） */
+    var bestFrameGap by remember { mutableStateOf(Long.MAX_VALUE) }
     var buffering by remember { mutableStateOf(false) }
     var playerReady by remember { mutableStateOf(false) }
     var loadedKey by remember { mutableStateOf("") }
@@ -888,20 +895,11 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
         }
     }
 
-    // 「我也看完了」：幂等，只写一次（重复调用不产生新版本）
-    fun markIEnded(durOverride: Long = -1L) {
+    // 「我这边看完了」：幂等，只写自己这一票，**不动播放状态**（对方还在看就让他继续看 / 继续循环）
+    fun markIEnded() {
         val cur = repo.state.value.filmRoom
         if (!cur.active || cur.endedBy.contains(myId)) return
-        val raw = if (durOverride >= 0) durOverride else durMs
-        val dur = raw.takeIf { it in 1..(24L * 3600_000L) } ?: 0L
-        repo.filmOp {
-            it.copy(
-                playing = false, ended = true,
-                posMs = if (dur > 0) dur else it.posMs,
-                anchorTs = System.currentTimeMillis(),
-                endedBy = (it.endedBy + myId).distinct()
-            )
-        }
+        repo.filmOp { it.copy(endedBy = (it.endedBy + myId).distinct()) }
     }
 
     // 播放器事件
@@ -912,9 +910,12 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                 buffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) playerReady = true
                 if (playbackState == Player.STATE_ENDED) {
-                    // 只记一次「我这边看完了」，不再顺手弹打分框（改用「观看完成」覆盖层）
-                    val d = try { exo.duration } catch (e: Exception) { -1L }
-                    markIEnded(d)
+                    // 播完不弹「观看完成」，直接从头循环（repeatMode=REPEAT_MODE_ONE 正常不会走到这里，
+                    // 这里兜底：万一循环没生效就自己 seek 回开头继续播）
+                    runCatching {
+                        exo.seekTo(0)
+                        exo.play()
+                    }
                 }
             }
 
@@ -948,6 +949,17 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
     // 缓冲时通知对方（对方会显示“TA 缓冲中…”）
     LaunchedEffect(buffering) {
         if (buffering && room.active) repo.sync.sendRoom("buffering")
+    }
+
+    // 播完直接循环（实时同看是边收边播，不能循环，否则会反复重启流）
+    LaunchedEffect(exo, room.kind, room.videoId) {
+        runCatching {
+            exo.repeatMode = if (room.kind == "local" && room.videoId.startsWith(LiveConst.PREFIX)) {
+                Player.REPEAT_MODE_OFF
+            } else {
+                Player.REPEAT_MODE_ONE
+            }
+        }
     }
 
     // 按房间类型准备播放源
@@ -1028,15 +1040,23 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
         }
     }
 
-    // 播放过程中每隔几秒抓一帧画面，等结束观影时拿去当纪念卡封面
+    // 播放过程中抓帧：留「最接近影片一半」的那一帧当纪念卡封面（以前是留最后一帧，导致封面总在结尾/片头）
     LaunchedEffect(room.active, captureUri, loadedKey) {
         if (!room.active || captureUri == null) return@LaunchedEffect
         while (repo.state.value.filmRoom.active && !repo.state.value.filmRoom.endedBy.contains(myId)) {
-            delay(5000)
+            delay(2500)
             val at = posMs
+            val dur = durMs
             if (at > 1200) {
-                val bmp = withContext(Dispatchers.IO) { grabVideoFrame(ctx, captureUri, at) }
-                if (bmp != null) capturedFrame = bmp
+                val mid = if (dur > 0) dur / 2 else at
+                val gap = kotlin.math.abs(at - mid)
+                if (gap < bestFrameGap) {
+                    val bmp = withContext(Dispatchers.IO) { grabVideoFrame(ctx, captureUri, at) }
+                    if (bmp != null) {
+                        capturedFrame = bmp
+                        bestFrameGap = gap
+                    }
+                }
             }
         }
     }
@@ -1044,17 +1064,21 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
     val iEnded = room.active && room.endedBy.contains(myId)
     val partnerEnded = room.endedBy.any { it != myId }
     val bothEnded = iEnded && partnerEnded
+    // 时间显示：有总时长就显示 进度/总长，拿不到总时长（实时同看等）就显示真实「已看」计时
+    val timeLabel: String = if (durMs > 0) "${fmtTime(posMs)} / ${fmtTime(durMs)} · 已看 ${fmtTime(watchMs)}"
+    else "已看 ${fmtTime(watchMs)}"
 
     // 双方都看完了：一次性写入观影记录（幂等），并补一张纪念卡要用的画面
     LaunchedEffect(bothEnded, room.active, room.title, room.url) {
         if (!bothEnded || !room.active) return@LaunchedEffect
+        repo.filmOp { if (it.ended) it else it.copy(ended = true) }
         val title = room.title.ifBlank { "我们的电影" }
-        val sec = (durMs / 1000).coerceAtLeast(0)
+        val sec = (watchMs / 1000).takeIf { it > 0 } ?: (durMs / 1000).coerceAtLeast(0)
         val id = repo.ensureFilmRecord(title, room.url, sec, watchedBoth = true)
         if (!repo.filmFrameFile(id).exists()) {
-            val bmp = capturedFrame ?: withContext(Dispatchers.IO) {
-                grabVideoFrame(ctx, captureUri, (durMs - 30_000).coerceAtLeast(1000))
-            }
+            // 纪念卡封面取影片正中间那一帧（不是结尾）
+            val at = if (durMs > 0) durMs / 2 else (durMs - 30_000).coerceAtLeast(1000)
+            val bmp = capturedFrame ?: withContext(Dispatchers.IO) { grabVideoFrame(ctx, captureUri, at) }
             if (bmp != null) withContext(Dispatchers.IO) { repo.saveFilmFrame(id, bmp) }
         }
     }
@@ -1127,6 +1151,17 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
             val cur = repo.state.value.filmRoom
             posMs = exo.currentPosition.coerceAtLeast(0)
             durMs = exo.duration.takeIf { it in 1..(24L * 3600_000L) } ?: durMs
+            // 真正在播放的时间才计入「已看」时长
+            val isPlayingNow = runCatching { exo.isPlaying }.getOrDefault(false)
+            if (isPlayingNow) watchMs += 500
+            // 播到片尾 → 把房间进度归零，两边一起从头再循环（省得只有自己本地循环、对方被拉回来）
+            if (durMs > 0 && cur.playing && posMs >= durMs - 700 && !looped) {
+                looped = true
+                repo.filmOp {
+                    it.copy(posMs = 0, anchorTs = System.currentTimeMillis(), playing = true, ended = false)
+                }
+            }
+            if (durMs > 0 && posMs < durMs / 2) looped = false
             // 主线程快照：实时同看的发送端在后台线程只读这个快照（ExoPlayer 不允许跨线程访问）
             repo.livePlayback = LivePlayback(posMs, durMs, exo.isPlaying)
             val baseSpeed = cur.speed.coerceIn(0.25f, 3f)
@@ -1191,33 +1226,41 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
         }
     }
 
-    fun exitRoom(saveRecord: Boolean) {
-        if (saveRecord) {
-            markIEnded()
-            val both = room.endedBy.any { it != myId }
-            val recId = repo.ensureFilmRecord(room.title.ifBlank { "我们的电影" }, room.url, (durMs / 1000).coerceAtLeast(0), watchedBoth = both)
-            // 纪念卡要带上刚看的画面：优先用播放过程中抓的那一帧，没有就现场再抓一帧
-            val src = captureUri
-            val at = posMs
-            val fallback = capturedFrame
-            repo.scope.launch {
-                try {
-                    val bmp = fallback ?: withContext(Dispatchers.IO) { grabVideoFrame(ctx, src, at) }
-                    if (bmp != null) repo.saveFilmFrame(recId, bmp)
-                } catch (e: Exception) {
-                }
+    /**
+     * 用户主动点「结束并记录」：标记我看完了 + 生成观影记录（一起看了多久用真实计时）
+     * + 取影片正中间那一帧当纪念卡封面；不退出页面，接着显示「观看完成」卡片。
+     */
+    fun finishWatch() {
+        markIEnded()
+        val both = room.endedBy.any { it != myId }
+        val sec = (watchMs / 1000).takeIf { it > 0 } ?: (durMs / 1000).coerceAtLeast(0)
+        val recId = repo.ensureFilmRecord(room.title.ifBlank { "我们的电影" }, room.url, sec, watchedBoth = both)
+        val src = captureUri
+        val at = if (durMs > 0) durMs / 2 else posMs
+        val fallback = capturedFrame
+        repo.scope.launch {
+            try {
+                val bmp = fallback ?: withContext(Dispatchers.IO) { grabVideoFrame(ctx, src, at) }
+                if (bmp != null) repo.saveFilmFrame(recId, bmp)
+            } catch (e: Exception) {
             }
-            showRateDialog = true
         }
+        try {
+            exo.pause()
+        } catch (e: Exception) {
+        }
+        showRateDialog = true
+    }
+
+    /** 真正离开这场观影（「返回双人世界」/ 对方结束了房间） */
+    fun leaveRoom() {
         repo.filmOp { it.copy(active = false, playing = false, ended = true) }
         try {
             exo.pause()
         } catch (e: Exception) {
         }
         if (fullscreen) applyFullscreen(false)
-        if (saveRecord) {
-            onExit()
-        }
+        onExit()
     }
 
     DisposableEffect(Unit) {
@@ -1415,7 +1458,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                         Text(room.title.ifBlank { "我们的影院" }, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold,
                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 260.dp))
                         Spacer(Modifier.width(10.dp))
-                        Text("${fmtTime(posMs)} / ${fmtTime(durMs)}", color = Color.White.copy(alpha = 0.82f), fontSize = 11.sp)
+                        Text(timeLabel, color = Color.White.copy(alpha = 0.82f), fontSize = 11.sp)
                     }
                     // 右上角：退出全屏
                     Text(
@@ -1644,7 +1687,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                     }
                     Text("⏩ 10s", fontSize = 13.sp, color = c.text, fontWeight = FontWeight.Bold,
                         modifier = Modifier.clip(RoundedCornerShape(50)).clickable { seekBy(repo, exo, 10_000) }.padding(8.dp))
-                    Text(fmtTime(posMs) + " / " + fmtTime(durMs), color = c.sub, fontSize = 11.sp)
+                    Text(timeLabel, color = c.sub, fontSize = 11.sp)
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(Modifier.clip(RoundedCornerShape(50)).clickable { cycleSpeed(repo, exo, room.speed) }) {
@@ -1796,7 +1839,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
             confirmText = "结束并记录", dismissText = "继续看",
             onConfirm = {
                 showExitDialog = false
-                exitRoom(true)
+                finishWatch()
             },
             onDismiss = { showExitDialog = false }
         )
@@ -1845,7 +1888,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                     Spacer(Modifier.height(10.dp))
                     Text(titleForRec, color = c.primaryDeep, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 2)
                     Spacer(Modifier.height(6.dp))
-                    Text("一起看了 ${fmtTime(durMs.coerceAtLeast(room.posMs))} · $todayLabel", color = c.sub, fontSize = 12.sp)
+                    Text("一起看了 ${fmtTime(if (watchMs > 0) watchMs else durMs.coerceAtLeast(room.posMs))} · $todayLabel", color = c.sub, fontSize = 12.sp)
                     Spacer(Modifier.height(10.dp))
                     Text(
                         if (bothEnded) "你们一起看完啦，已经把这次观影收进纪念册 ❤️"
@@ -1862,7 +1905,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         CuteButton("⭐ 打分留言", { showRateDialog = true }, gradient = false, small = true)
-                        CuteButton("返回双人世界", { exitRoom(false) }, gradient = false, small = true)
+                        CuteButton("返回双人世界", { leaveRoom() }, gradient = false, small = true)
                     }
                 }
             }

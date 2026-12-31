@@ -17,7 +17,6 @@ import org.webrtc.MediaStreamTrack
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpReceiver
-import org.webrtc.RtpSender
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
@@ -30,9 +29,19 @@ import java.util.concurrent.Executors
 
 /**
  * 一起看片时的实时视频通话（WebRTC，与网页版互通）。
- * 信令复用现有加密房间通道（type = rtc_offer / rtc_answer / rtc_ice / rtc_bye），
- * 只有同一个空间里的两个成员才拿得到密钥，外人无法加入。
- * 摄像头 / 麦克风默认关闭，只有用户点了开关才会采集。
+ *
+ * 信令复用现有加密房间通道：rtc_offer / rtc_answer / rtc_ice / rtc_need / rtc_bye。
+ *
+ * 连接稳定的三条规矩（v1.3.29 重写）：
+ *  1. **只有 userId 小的那一方发 offer**（谁小谁主叫）。另一方想开画面时发 `rtc_need` 请主叫方重新 offer，
+ *     这样双方同时点「摄像头」也不会互相打断（以前两边都 createOffer → glare → 双双失败）。
+ *  2. 创建连接时就预建 video / audio 两个 sendrecv 通道，之后开 / 关摄像头只做
+ *     `sender.setTrack()` + `track.setEnabled()`，不再反复 renegotiate。
+ *  3. **不再自动挂断**：一方关掉摄像头不会把整条连接拆掉（以前会直接发 rtc_bye 并 close），
+ *     只有用户点「挂断」或离开页面才挂。
+ *
+ * ICE 除了 STUN 还加了几组公共 TURN 中继：国内手机网络大量是对称 NAT / CGNAT，
+ * 纯 STUN 打洞经常失败，必须靠中继兜底。
  */
 class CallManager(private val repo: SpaceRepository) {
     data class Ui(
@@ -53,10 +62,8 @@ class CallManager(private val repo: SpaceRepository) {
     private var pc: PeerConnection? = null
     private var audioSource: AudioSource? = null
     private var audioTrack: AudioTrack? = null
-    private var audioSender: RtpSender? = null
     private var videoSource: VideoSource? = null
     private var videoTrack: VideoTrack? = null
-    private var videoSender: RtpSender? = null
     private var capturer: CameraVideoCapturer? = null
     private var remoteVideo: VideoTrack? = null
     private var localRenderer: SurfaceViewRenderer? = null
@@ -65,13 +72,40 @@ class CallManager(private val repo: SpaceRepository) {
     private val exec = Executors.newSingleThreadExecutor()
     @Volatile private var remoteDescSet = false
     private val pendingIce = ArrayList<JSONObject>()
+    @Volatile private var offering = false
 
-    /** STUN 服务器在真正建连时才创建（构造 CallManager 时完全不碰 WebRTC，避免开影院就崩） */
-    private fun iceServers(): List<PeerConnection.IceServer> = listOf(
-        PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
-        PeerConnection.IceServer.builder("stun:stun.qq.com:3478").createIceServer(),
-        PeerConnection.IceServer.builder("stun:stun.miwifi.com:3478").createIceServer()
-    )
+    /** 谁小谁主叫：双方同时点摄像头时只有一方发 offer，避免 glare */
+    private fun iAmOfferer(): Boolean {
+        val partner = repo.store.partnerId ?: ""
+        return partner.isEmpty() || repo.myId < partner
+    }
+
+    /** STUN + 公共 TURN 中继（延迟创建，构造 CallManager 时完全不碰 WebRTC） */
+    private fun iceServers(): List<PeerConnection.IceServer> {
+        val list = ArrayList<PeerConnection.IceServer>()
+        list.add(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer())
+        list.add(PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer())
+        list.add(PeerConnection.IceServer.builder("stun:stun.qq.com:3478").createIceServer())
+        list.add(PeerConnection.IceServer.builder("stun:stun.miwifi.com:3478").createIceServer())
+        // 公共 TURN 中继（openrelay / metered 免费节点），对称 NAT 下靠它把画面中继过去
+        listOf(
+            "turn:openrelay.metered.ca:80",
+            "turn:openrelay.metered.ca:443",
+            "turn:openrelay.metered.ca:443?transport=tcp",
+            "turn:relay.metered.ca:80",
+            "turn:relay.metered.ca:443?transport=tcp"
+        ).forEach { url ->
+            runCatching {
+                list.add(
+                    PeerConnection.IceServer.builder(url)
+                        .setUsername("openrelayproject")
+                        .setPassword("openrelayproject")
+                        .createIceServer()
+                )
+            }
+        }
+        return list
+    }
 
     private fun ensureFactory() {
         if (factory != null) return
@@ -113,22 +147,14 @@ class CallManager(private val repo: SpaceRepository) {
         }
 
         override fun onSetSuccess() {}
-        override fun onCreateFailure(err: String?) {
-            onFail(err ?: "sdp 失败")
-        }
-
-        override fun onSetFailure(err: String?) {
-            onFail(err ?: "sdp 失败")
-        }
+        override fun onCreateFailure(err: String?) { onFail(err ?: "sdp 失败") }
+        override fun onSetFailure(err: String?) { onFail(err ?: "sdp 失败") }
     }
 
     private fun setLocal(p: PeerConnection, desc: SessionDescription, onOk: () -> Unit) {
         p.setLocalDescription(object : SdpObserver {
             override fun onCreateSuccess(d: SessionDescription?) {}
-            override fun onSetSuccess() {
-                onOk()
-            }
-
+            override fun onSetSuccess() { onOk() }
             override fun onCreateFailure(e: String?) {}
             override fun onSetFailure(e: String?) {
                 U { it.copy(err = "本地描述设置失败：${e ?: ""}") }
@@ -142,6 +168,7 @@ class CallManager(private val repo: SpaceRepository) {
             override fun onSetSuccess() {
                 remoteDescSet = true
                 flushIce(p)
+                attachLocalTracks(p)
                 onOk()
             }
 
@@ -152,12 +179,14 @@ class CallManager(private val repo: SpaceRepository) {
         }, desc)
     }
 
-    private fun ensurePc() {
+    /** offerer=true 时预建 video / audio 两个 sendrecv 通道（之后开关摄像头都不用再 renegotiate） */
+    private fun ensurePc(offerer: Boolean) {
         if (pc != null) return
         ensureFactory()
         val cfg = PeerConnection.RTCConfiguration(iceServers()).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+            enableCpuOveruseDetection = true
         }
         pc = factory!!.createPeerConnection(cfg, object : PeerConnection.Observer {
             override fun onSignalingChange(s: PeerConnection.SignalingState?) {}
@@ -176,11 +205,13 @@ class CallManager(private val repo: SpaceRepository) {
             override fun onIceGatheringChange(s: PeerConnection.IceGatheringState?) {}
             override fun onIceCandidate(c: IceCandidate?) {
                 if (c == null) return
-                val o = JSONObject()
-                o.put("candidate", c.sdp)
-                o.put("sdpMid", c.sdpMid)
-                o.put("sdpMLineIndex", c.sdpMLineIndex)
-                repo.sync.sendRoom("rtc_ice", o.toString(), "")
+                runCatching {
+                    val o = JSONObject()
+                    o.put("candidate", c.sdp ?: "")
+                    o.put("sdpMid", c.sdpMid ?: "")
+                    o.put("sdpMLineIndex", c.sdpMLineIndex)
+                    repo.sync.sendRoom("rtc_ice", o.toString(), "")
+                }
             }
 
             override fun onIceCandidatesRemoved(c: Array<out IceCandidate>?) {}
@@ -196,12 +227,23 @@ class CallManager(private val repo: SpaceRepository) {
                 t?.receiver?.track()?.let { onRemoteTrack(it) }
             }
         })
+        if (offerer) {
+            runCatching {
+                val video = RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
+                pc?.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO, video)
+                pc?.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO, video)
+            }
+            exec.execute {
+                // 主叫方也允许接收对方的画面
+                runCatching { pc?.transceivers?.forEach { it.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV } }
+            }
+        }
     }
 
     private fun onRemoteTrack(t: MediaStreamTrack) {
         when (t.kind()) {
             "video" -> {
-                val vt = t as VideoTrack
+                val vt = t as? VideoTrack ?: return
                 remoteVideo = vt
                 remoteRenderer?.let { r -> runCatching { vt.addSink(r) } }
                 U { it.copy(partnerCam = true, active = true) }
@@ -217,108 +259,162 @@ class CallManager(private val repo: SpaceRepository) {
         state.value = f(state.value)
     }
 
-    /** 打开 / 关闭摄像头（默认关；打开时才采集） */
-    fun setCam(on: Boolean) {
-        if (!on) {
-            stopCamera()
-            U { it.copy(camOn = false) }
-            if (!state.value.micOn) maybeEnd() else renegotiate()
-            return
-        }
-        try {
-            ensurePc()
-            startCapture(state.value.front)
-            U { it.copy(camOn = true, active = true, err = "") }
-            renegotiate()
-        } catch (e: Throwable) {
-            U { it.copy(err = "摄像头打开失败：${e.message ?: "权限被拒绝或无可用摄像头"}") }
-        }
-    }
+    // ---------------- 本地轨 ----------------
 
-    private fun stopCamera() {
-        runCatching { capturer?.stopCapture() }
-        runCatching { capturer?.dispose() }
-        capturer = null
-        videoSender?.let { s -> runCatching { pc?.removeTrack(s) } }
-        videoSender = null
-        localRenderer?.let { r -> runCatching { videoTrack?.removeSink(r) } }
-        runCatching { videoTrack?.dispose() }
-        videoTrack = null
-        runCatching { videoSource?.dispose() }
-        videoSource = null
-        runCatching { textureHelper?.dispose() }
-        textureHelper = null
-    }
-
-    private fun startCapture(front: Boolean) {
+    private fun ensureVideoTrack(): Boolean {
+        if (videoTrack != null) return true
+        ensureFactory()
         val ctx = repo.app
         val en = Camera2Enumerator(ctx)
-        val name = en.deviceNames.firstOrNull { if (front) en.isFrontFacing(it) else en.isBackFacing(it) }
+        val name = en.deviceNames.firstOrNull { if (state.value.front) en.isFrontFacing(it) else en.isBackFacing(it) }
             ?: en.deviceNames.firstOrNull()
-            ?: throw IllegalStateException("没有可用摄像头")
-        val cap: CameraVideoCapturer = en.createCapturer(name, null)
+            ?: return false
+        val cap = en.createCapturer(name, null)
         val vs = factory!!.createVideoSource(false)
         val track = factory!!.createVideoTrack("video0", vs)
         val helper = SurfaceTextureHelper.create("os_capture", egl!!.eglBaseContext)
         cap.initialize(helper, ctx, vs.capturerObserver)
-        cap.startCapture(640, 480, 20)
         capturer = cap
         videoSource = vs
         videoTrack = track
         textureHelper = helper
         localRenderer?.let { r -> runCatching { track.addSink(r) } }
-        videoSender = pc?.addTrack(track, listOf("stream0"))
+        return true
     }
 
-    fun switchCamera() {
-        val cap = capturer ?: return
-        cap.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
-            override fun onCameraSwitchDone(isFront: Boolean) {
-                U { it.copy(front = isFront) }
+    private fun ensureAudioTrack(): Boolean {
+        if (audioTrack != null) return true
+        ensureFactory()
+        val src = runCatching { factory!!.createAudioSource(MediaConstraints()) }.getOrNull() ?: return false
+        val track = factory!!.createAudioTrack("audio0", src)
+        audioSource = src
+        audioTrack = track
+        return true
+    }
+
+    /** 把本地轨贴到已协商好的 transceiver 上（不新增 m-line，不用再 offer） */
+    private fun attachLocalTracks(p: PeerConnection) {
+        val trs = try {
+            p.transceivers
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        trs.forEach { t ->
+            val kind = runCatching { t.receiver?.track()?.kind() }.getOrNull() ?: return@forEach
+            runCatching {
+                if (kind == "video") {
+                    videoTrack?.let { vt ->
+                        t.sender.setTrack(vt, false)
+                        t.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+                    }
+                } else if (kind == "audio") {
+                    audioTrack?.let { at ->
+                        t.sender.setTrack(at, false)
+                        t.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+                    }
+                }
             }
-
-            override fun onCameraSwitchError(msg: String?) {}
-        })
+        }
     }
 
-    /** 麦克风开关（回声消除 / 降噪由 JavaAudioDeviceModule 打开） */
-    fun setMic(on: Boolean) {
+    // ---------------- 对外开关 ----------------
+
+    fun setCam(on: Boolean) {
         if (!on) {
-            audioTrack?.let { t -> runCatching { t.setEnabled(false) } }
-            U { it.copy(micOn = false) }
-            if (!state.value.camOn) maybeEnd() else renegotiate()
+            runCatching { capturer?.stopCapture() }
+            runCatching { videoTrack?.setEnabled(false) }
+            U { it.copy(camOn = false) }
             return
         }
         try {
-            ensurePc()
-            if (audioTrack == null) {
-                val src = factory!!.createAudioSource(MediaConstraints())
-                val track = factory!!.createAudioTrack("audio0", src)
-                audioSource = src
-                audioTrack = track
-                audioSender = pc?.addTrack(track, listOf("stream0"))
+            if (!ensureVideoTrack()) {
+                U { it.copy(err = "没有可用摄像头") }
+                return
             }
-            audioTrack?.setEnabled(true)
+            runCatching { capturer?.startCapture(640, 480, 20) }
+            runCatching { videoTrack?.setEnabled(true) }
+            U { it.copy(camOn = true, active = true, err = "") }
+            startOrNegotiate()
+        } catch (e: Throwable) {
+            U { it.copy(err = "摄像头打开失败：${e.message ?: "权限被拒绝或无可用摄像头"}") }
+        }
+    }
+
+    fun setMic(on: Boolean) {
+        if (!on) {
+            runCatching { audioTrack?.setEnabled(false) }
+            U { it.copy(micOn = false) }
+            return
+        }
+        try {
+            if (!ensureAudioTrack()) {
+                U { it.copy(err = "麦克风不可用") }
+                return
+            }
+            runCatching { audioTrack?.setEnabled(true) }
             U { it.copy(micOn = true, active = true, err = "") }
-            renegotiate()
+            startOrNegotiate()
         } catch (e: Throwable) {
             U { it.copy(err = "麦克风打开失败：${e.message ?: "权限被拒绝"}") }
         }
     }
 
-    /** 本地音轨 / 视频轨变化后重新协商 */
-    private fun renegotiate() {
+    fun switchCamera() {
+        val cap = capturer ?: return
+        runCatching {
+            cap.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
+                override fun onCameraSwitchDone(isFront: Boolean) { U { it.copy(front = isFront) } }
+                override fun onCameraSwitchError(msg: String?) {}
+            })
+        }
+    }
+
+    // ---------------- 协商 ----------------
+
+    /** 我这边第一次开画面：主叫方直接 offer，被叫方发 rtc_need 请主叫方 offer */
+    private fun startOrNegotiate() {
+        val p = pc
+        if (p != null && remoteDescSet) {
+            // 通道已经协商过了：把新轨贴上去就够了
+            exec.execute { runCatching { attachLocalTracks(p) } }
+            return
+        }
+        if (iAmOfferer()) {
+            ensurePc(true)
+            exec.execute { runCatching { attachLocalTracks(pc!!) } }
+            offer()
+        } else {
+            ensurePc(false)
+            repo.sync.sendRoom("rtc_need", "", "")
+        }
+    }
+
+    private fun offer() {
         val p = pc ?: return
-        if (!state.value.camOn && !state.value.micOn) return
+        if (offering) return
+        offering = true
         exec.execute {
-            p.createOffer(sdp(onCreate = { desc ->
-                setLocal(p, desc) {
-                    repo.sync.sendRoom(
-                        "rtc_offer",
-                        JSONObject().put("type", "offer").put("sdp", desc.description).toString(), ""
-                    )
+            try {
+                if (p.signalingState() != PeerConnection.SignalingState.STABLE) {
+                    offering = false
+                    return@execute
                 }
-            }, onFail = { e -> U { it.copy(err = "通话连接失败：$e") } }), MediaConstraints())
+                p.createOffer(sdp(onCreate = { desc ->
+                    setLocal(p, desc) {
+                        offering = false
+                        repo.sync.sendRoom(
+                            "rtc_offer",
+                            JSONObject().put("type", "offer").put("sdp", desc.description).toString(), ""
+                        )
+                    }
+                }, onFail = { e ->
+                    offering = false
+                    U { it.copy(err = "通话连接失败：$e") }
+                }), MediaConstraints())
+            } catch (t: Throwable) {
+                offering = false
+                U { it.copy(err = "通话连接失败：${t.message ?: ""}") }
+            }
         }
     }
 
@@ -327,8 +423,17 @@ class CallManager(private val repo: SpaceRepository) {
         if (from == repo.myId) return
         try {
             when (type) {
+                "rtc_need" -> {
+                    // 对方想开画面：我是主叫方 → 我重新 offer
+                    if (iAmOfferer() && (state.value.camOn || state.value.micOn)) {
+                        ensurePc(true)
+                        exec.execute { runCatching { attachLocalTracks(pc!!) } }
+                        offer()
+                    }
+                }
                 "rtc_offer" -> {
-                    ensurePc()
+                    if (iAmOfferer()) return // 我才是主叫方，忽略对方抢着发的 offer
+                    ensurePc(false)
                     U { it.copy(active = true) }
                     val sdpText = JSONObject(payload).optString("sdp")
                     val p = pc ?: return
@@ -388,17 +493,16 @@ class CallManager(private val repo: SpaceRepository) {
         stopLocal()
     }
 
-    private fun maybeEnd() {
-        if (!state.value.camOn && !state.value.micOn) {
-            repo.sync.sendRoom("rtc_bye", "", "")
-            stopLocal()
-        }
-    }
-
     private fun stopLocal() {
-        stopCamera()
-        audioSender?.let { s -> runCatching { pc?.removeTrack(s) } }
-        audioSender = null
+        runCatching { capturer?.stopCapture() }
+        runCatching { capturer?.dispose() }
+        capturer = null
+        runCatching { videoTrack?.dispose() }
+        videoTrack = null
+        runCatching { videoSource?.dispose() }
+        videoSource = null
+        runCatching { textureHelper?.dispose() }
+        textureHelper = null
         runCatching { audioTrack?.dispose() }
         audioTrack = null
         runCatching { audioSource?.dispose() }
@@ -408,6 +512,7 @@ class CallManager(private val repo: SpaceRepository) {
         runCatching { pc?.dispose() }
         pc = null
         remoteDescSet = false
+        offering = false
         synchronized(pendingIce) { pendingIce.clear() }
         state.value = Ui()
     }

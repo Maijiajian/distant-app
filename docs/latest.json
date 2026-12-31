@@ -1,8 +1,8 @@
 {
-  "version": "1.3.28",
-  "size": 24134680,
-  "apk": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.28/OurSpace-v1.3.28.apk",
-  "mirror": "https://maijiajian.github.io/distant-app/release/OurSpace-v1.3.28.apk",
+  "version": "1.3.29",
+  "size": 24134684,
+  "apk": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.29/OurSpace-v1.3.29.apk",
+  "mirror": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.29/OurSpace-v1.3.29.apk",
   "page": "https://maijiajian.github.io/distant-app/",
-  "notes": "OurSpace v1.3.28（自动构建发布 ✅）覆盖安装即可，聊天 / 照片 / 空间数据都会保留"
+  "notes": "OurSpace v1.3.29：观影 & 视频通话修复——① 播完直接循环，不再弹「观看完成」，只有你自己点结束才进结束态；② 加入真实「已看」计时（只统计真正在播放的时间），并写进观影记录；③ 纪念卡封面改成抓影片正中间那一帧；④ 视频通话重写连接逻辑：只有 userId 小的一方发 offer（双方同时开摄像头不再互相打断）、预建收发通道不再反复重协商、关摄像头不会把连接拆掉、新增公共 TURN 中继解决手机网络打洞失败"
 }
