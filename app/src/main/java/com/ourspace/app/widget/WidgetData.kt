@@ -143,7 +143,7 @@ object WidgetData {
             meName = store.nickname.ifBlank { "我" },
             taName = taName,
             meAvatar = store.avatar.ifBlank { "bunny" },
-            taAvatar = store.widgetPartnerAvatar.ifBlank { state?.profiles?.get(partnerId)?.avatar } ?: "cat",
+            taAvatar = state?.profiles?.get(partnerId)?.avatar?.ifBlank { store.widgetPartnerAvatar } ?: store.widgetPartnerAvatar.ifBlank { "cat" },
             daysTogether = daysTogether(state?.meta?.togetherSince?.ifBlank { store.togetherSince } ?: store.togetherSince),
             nextMeetDays = state?.meta?.nextMeet?.takeIf { it.isNotBlank() }?.let { daysUntil(it) },
             meCity = store.cachedCity.ifBlank { state?.profiles?.get(store.userId)?.city ?: "" },

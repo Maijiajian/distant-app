@@ -6,15 +6,17 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.widget.RemoteViews
 import com.ourspace.app.App
 import com.ourspace.app.MainActivity
 import com.ourspace.app.R
 import com.ourspace.app.data.ConnState
 import com.ourspace.app.data.LocalStore
-import com.ourspace.app.ui.components.Stickers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 
 /**
  * 情侣专属桌面小组件（只有一个 4×4，版式照 组件.jpg）：
@@ -117,18 +119,22 @@ class OurSpaceWidgetProvider : AppWidgetProvider() {
             v.setTextViewText(R.id.w_days, s.daysTogether?.toString() ?: "—")
             v.setTextViewText(R.id.w_days_unit, "天")
             v.setTextViewText(R.id.w_together_sub, "在一起")
-            runCatching { v.setImageViewResource(R.id.w_me_avatar, avatarRes(s.meAvatar)) }
-            runCatching { v.setImageViewResource(R.id.w_ta_avatar, avatarRes(s.taAvatar)) }
 
-            v.setTextViewText(R.id.w_me_city, s.meCity.ifBlank { "我的城市" })
-            v.setTextViewText(R.id.w_me_weather, s.myTemp)
-            v.setTextViewText(R.id.w_me_desc, s.myDesc)
-            v.setTextViewText(R.id.w_meet_label, "距离见面")
-            v.setTextViewText(R.id.w_meet, s.nextMeetDays?.let { "$it 天" } ?: "—")
-            v.setTextViewText(R.id.w_mid_sub, s.distanceText)
-            v.setTextViewText(R.id.w_ta_city, s.taCity.ifBlank { s.taName })
-            v.setTextViewText(R.id.w_ta_weather, s.taTemp)
-            v.setTextViewText(R.id.w_ta_desc, s.taDesc)
+            // 头像：自己上传的图片就用图片，没有才退回内置角色
+            renderAvatar(context, v, R.id.w_me_avatar, s.meAvatar)
+            renderAvatar(context, v, R.id.w_ta_avatar, s.taAvatar)
+
+            // 双方电量
+            v.setTextViewText(R.id.w_me_batt, batteryLabel(s.meBattery, s.meCharging))
+            v.setTextViewText(R.id.w_ta_batt, batteryLabel(s.taBattery, s.taCharging))
+
+            // 底部三栏（一行装下）
+            val myCol = listOf(s.meCity, s.myTemp).filter { it.isNotBlank() }.joinToString(" ").ifBlank { "我的城市" }
+            val taCol = listOf(s.taCity.ifBlank { s.taName }, s.taTemp).filter { it.isNotBlank() }.joinToString(" ")
+            val meetCol = s.nextMeetDays?.let { "见面 $it 天" } ?: "见面日未设"
+            v.setTextViewText(R.id.w_me_col, myCol)
+            v.setTextViewText(R.id.w_mid_col, meetCol)
+            v.setTextViewText(R.id.w_ta_col, taCol.ifBlank { "TA 的城市" })
 
             val open = PendingIntent.getActivity(
                 context, 0, Intent(context, MainActivity::class.java),
@@ -139,6 +145,41 @@ class OurSpaceWidgetProvider : AppWidgetProvider() {
             bindClick(context, v, R.id.w_mid_col, TouchKinds.MISS)
             bindClick(context, v, R.id.w_ta_col, TouchKinds.HUG)
             return v
+        }
+
+        private fun batteryLabel(level: Int, charging: Boolean): String = when {
+            level < 0 -> ""
+            charging -> "$level% 充电中"
+            else -> "$level%"
+        }
+
+        /** 头像：`p:xxx` 是我们自己上传的图片（本地 blob 文件），其它是内置角色 */
+        private fun renderAvatar(context: Context, v: RemoteViews, viewId: Int, avatar: String) {
+            val bmp = if (avatar.startsWith("p:")) {
+                val id = avatar.removePrefix("p:")
+                loadBlobBitmap(File(File(context.filesDir, "space"), "blobs/$id.jpg"))
+            } else null
+            if (bmp != null) {
+                runCatching { v.setImageViewBitmap(viewId, bmp) }
+            } else {
+                runCatching { v.setImageViewResource(viewId, avatarRes(avatar)) }
+            }
+        }
+
+        private fun loadBlobBitmap(f: File): Bitmap? {
+            return try {
+                if (!f.exists()) {
+                    null
+                } else {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(f.path, bounds)
+                    var sample = 1
+                    while (bounds.outWidth / sample > 200 || bounds.outHeight / sample > 200) sample *= 2
+                    BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = sample })
+                }
+            } catch (_: Throwable) {
+                null
+            }
         }
 
         /** App 内预览：直接渲染真正的 RemoteViews，保证「预览 = 桌面」 */

@@ -862,6 +862,8 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
     var looped by remember { mutableStateOf(false) }
     /** 已抓到的最接近「影片正中」的一帧（纪念卡封面要用） */
     var bestFrameGap by remember { mutableStateOf(Long.MAX_VALUE) }
+    /** 只有用户自己点了「结束并记录」才置 true —— 「观看完成」卡片只看这个，不看房间里的历史结束标记 */
+    var endedLocally by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(false) }
     var playerReady by remember { mutableStateOf(false) }
     var loadedKey by remember { mutableStateOf("") }
@@ -1061,9 +1063,9 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
         }
     }
 
-    val iEnded = room.active && room.endedBy.contains(myId)
+    val iEnded = endedLocally && room.active
     val partnerEnded = room.endedBy.any { it != myId }
-    val bothEnded = iEnded && partnerEnded
+    val bothEnded = room.active && room.endedBy.contains(myId) && partnerEnded
     // 时间显示：有总时长就显示 进度/总长，拿不到总时长（实时同看等）就显示真实「已看」计时
     val timeLabel: String = if (durMs > 0) "${fmtTime(posMs)} / ${fmtTime(durMs)} · 已看 ${fmtTime(watchMs)}"
     else "已看 ${fmtTime(watchMs)}"
@@ -1085,6 +1087,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
 
     // 「重新播放」：清掉结束标记，两边一起从头看
     fun replayFilm() {
+        endedLocally = false
         repo.filmOp {
             it.copy(
                 ended = false, endedBy = emptyList(), posMs = 0,
@@ -1131,6 +1134,14 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
             exo.setPlaybackSpeed(room.speed.coerceIn(0.25f, 3f))
             if (room.playing) exo.play() else exo.pause()
         } catch (e: Exception) {
+        }
+    }
+
+    // 进影院先把上一轮残留的结束标记清掉，不然一开播就弹「观看完成」
+    LaunchedEffect(Unit) {
+        val r = repo.state.value.filmRoom
+        if (r.active && (r.ended || r.endedBy.isNotEmpty())) {
+            repo.filmOp { it.copy(ended = false, endedBy = emptyList(), playing = true) }
         }
     }
 
@@ -1231,6 +1242,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
      * + 取影片正中间那一帧当纪念卡封面；不退出页面，接着显示「观看完成」卡片。
      */
     fun finishWatch() {
+        endedLocally = true
         markIEnded()
         val both = room.endedBy.any { it != myId }
         val sec = (watchMs / 1000).takeIf { it > 0 } ?: (durMs / 1000).coerceAtLeast(0)

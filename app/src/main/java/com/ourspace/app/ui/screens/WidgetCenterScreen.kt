@@ -101,9 +101,9 @@ fun WidgetCenterScreen(repo: SpaceRepository, onBack: () -> Unit) {
             Spacer(Modifier.height(12.dp))
             GlassCard(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
                 Column {
-                    Text("角色", color = c.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text("备用角色", color = c.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     Spacer(Modifier.height(4.dp))
-                    Text("桌面组件里 TA 的角色（跟你账号里的头像分开设置）", color = c.sub, fontSize = 11.sp)
+                    Text("组件里优先用你们自己上传的头像图片；没上传时才用这里的卡通角色", color = c.sub, fontSize = 11.sp)
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Stickers.keys.forEach { key ->
@@ -255,7 +255,7 @@ fun WidgetCenterScreen(repo: SpaceRepository, onBack: () -> Unit) {
 @Composable
 private fun WidgetPreviewCard(ctx: Context) {
     Box(
-        Modifier.fillMaxWidth().aspectRatio(1.6f).clip(RoundedCornerShape(20.dp))
+        Modifier.fillMaxWidth().aspectRatio(300f / 110f).clip(RoundedCornerShape(18.dp))
     ) {
         androidx.compose.ui.viewinterop.AndroidView(
             factory = { OurSpaceWidgetProvider.previewView(it) },

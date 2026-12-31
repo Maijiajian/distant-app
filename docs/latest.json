@@ -1,8 +1,8 @@
 {
-  "version": "1.3.29",
-  "size": 24134680,
-  "apk": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.29/OurSpace-v1.3.29.apk",
-  "mirror": "https://maijiajian.github.io/distant-app/release/OurSpace-v1.3.29.apk",
+  "version": "1.3.30",
+  "size": 24086268,
+  "apk": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.30/OurSpace-v1.3.30.apk",
+  "mirror": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.30/OurSpace-v1.3.30.apk",
   "page": "https://maijiajian.github.io/distant-app/",
-  "notes": "OurSpace v1.3.29（自动构建发布 ✅）覆盖安装即可，聊天 / 照片 / 空间数据都会保留"
+  "notes": "OurSpace v1.3.30：① 桌面组件改成 4×2（300×110dp），画面去掉花哨星空换成干净渐变卡片；② 组件里的头像改成用你们自己上传的头像图片（没上传才退回卡通角色）；③ 组件显示双方手机电量；④ 修「影院一开播就弹观看完成/不停重新播放」——上一轮残留的结束标记会让完成卡片一进影院就弹出来，现在只有你自己点「结束并记录」才会弹，进影院时自动清掉旧标记"
 }
