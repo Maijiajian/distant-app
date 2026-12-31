@@ -231,8 +231,19 @@ private fun widgetDiag(ctx: Context, repo: SpaceRepository): String {
             try { mgr.isRequestPinAppWidgetSupported } catch (e: Exception) { false }
         } else false
         sb.append("App 版本：").append(com.ourspace.app.BuildConfig.VERSION_NAME).append("（").append(com.ourspace.app.BuildConfig.VERSION_CODE).append("）\n")
+        val pm = ctx.packageManager
+        val recvOk = try { pm.getReceiverInfo(ours, 0); true } catch (e: Exception) { false }
+        val metaOk = try {
+            val ri = pm.getReceiverInfo(ours, android.content.pm.PackageManager.GET_META_DATA)
+            ri.metaData?.containsKey("android.appwidget.provider") == true
+        } catch (e: Exception) { false }
+        sb.append("组件声明已装进本机（receiver）：").append(if (recvOk) "✅ 有" else "❌ 没有").append("\n")
+        sb.append("组件配置（meta-data android.appwidget.provider）：").append(if (metaOk) "✅ 有" else "❌ 没有").append("\n")
         sb.append("系统能否识别到 OurSpace 小组件：")
         sb.append(if (mine != null) "✅ 能（系统里共 ${providers.size} 个小组件，包括我们的）" else "❌ 不能（系统没读到我们的 AppWidget 声明）").append("\n")
+        if (mine == null) {
+            sb.append("  排查：").append(if (recvOk && metaOk) "声明齐全，系统大概率是缓存了旧信息，重启手机或换回系统自带桌面再看" else "声明缺失，可能是安装包没装好，重装一次").append("\n")
+        }
         if (mine != null) {
             sb.append("  名称：").append(mine.loadLabel(ctx.packageManager) ?: "-").append("\n")
             sb.append("  最小尺寸：").append(mine.minWidth).append("×").append(mine.minHeight).append("dp\n")

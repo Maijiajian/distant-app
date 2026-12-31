@@ -62,13 +62,10 @@
 
         <receiver
             android:name=".widget.OurSpaceWidgetProvider"
-            android:icon="@mipmap/ic_launcher"
-            android:exported="true"
+            android:exported="false"
             android:label="@string/widget_name">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="android.appwidget.action.APPWIDGET_ENABLED" />
-                <action android:name="android.appwidget.action.APPWIDGET_DISABLED" />
                 <action android:name="com.ourspace.app.WIDGET_REFRESH" />
             </intent-filter>
             <meta-data
