@@ -2,7 +2,7 @@
   "version": "1.3.33",
   "size": 24270336,
   "apk": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.33/OurSpace-v1.3.33.apk",
-  "mirror": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.33/OurSpace-v1.3.33.apk",
+  "mirror": "https://maijiajian.github.io/distant-app/release/OurSpace-v1.3.33.apk",
   "page": "https://maijiajian.github.io/distant-app/",
-  "notes": "OurSpace v1.3.33：① 修「App 内检查更新看不到新版本」——自动检查更新原来 6 小时只查一次（刚查过一次就再也不弹窗），现在改成 20 分钟一次；并且只有真正查成功才记时间，网络不好时不会再被挡住；② 没填 GitHub 仓库时也能走 Pages/CDN 上的更新清单查新版本（以前会直接报「请先填写仓库」）；③ 其余与 v1.3.32 相同：组件底栏显示对方状态（休息中/工作中…）+ emoji，星空装饰背景。"
+  "notes": "OurSpace v1.3.33（自动构建发布 ✅）覆盖安装即可，聊天 / 照片 / 空间数据都会保留"
 }
