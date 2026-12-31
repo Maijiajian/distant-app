@@ -219,18 +219,22 @@ class SpaceRepository(app: Application) {
     private var updateCheckJob: Job? = null
 
     /**
-     * 自动检查更新：每 6 小时最多查一次（force=true 可强制刷新）。
+     * 自动检查更新：每 20 分钟最多查一次（force=true 可强制刷新）。
      * 读取仓库 latest Release；发现比当前 versionName 新的版本就提醒，同一版本点过「稍后」就不再打扰。
      */
+    /** 自动检查更新的最小间隔：发版比较勤的时候 6 小时会让人以为「软件没更新」 */
+    private val UPDATE_CHECK_INTERVAL_MS = 20 * 60_000L
+
     fun autoCheckUpdate(force: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (!force && now - store.updateLastCheckAt < 6 * 3600_000L) return
+        if (!force && now - store.updateLastCheckAt < UPDATE_CHECK_INTERVAL_MS) return
         if (updateCheckJob?.isActive == true) return
-        store.updateLastCheckAt = now
         val repoStr = store.ghRepo.ifBlank { DEFAULT_GH_REPO }
         updateCheckJob = scope.launch {
             when (val r = com.ourspace.app.sync.GitHubCloud.checkLatestRelease(repoStr, store.ghToken)) {
                 is com.ourspace.app.sync.GitHubCloud.Result.Ok -> {
+                    // 只有真的查成功了才记时间，免得网络不好时被「刚查过」挡住很久
+                    store.updateLastCheckAt = System.currentTimeMillis()
                     val info = r.value
                     // 手动检查（force）时无视「稍后提醒」，有新版本就一定弹窗
                     if (info != null && (force || info.version != store.updateSkippedVersion)) {

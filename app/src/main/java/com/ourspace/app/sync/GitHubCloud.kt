@@ -276,7 +276,7 @@ object GitHubCloud {
     }
 
     suspend fun checkLatestRelease(repoStr: String, token: String): Result<UpdateInfo?> {
-        if (repoStr.isBlank()) return Result.Fail("请先填写 GitHub 仓库（用户名/仓库名）")
+        // 更新清单挂在 Pages / jsDelivr 上，不填仓库也能查；只有清单查不到时才需要走 GitHub API
         // 1) 先读 Pages/CDN 上的 latest.json：国内网络基本都能连，省事又不会触发 GitHub API 限流
         val fromManifest = fetchManifest()
         if (fromManifest != null && compareVersions(fromManifest.version, BuildConfig.VERSION_NAME) > 0) {
@@ -284,6 +284,7 @@ object GitHubCloud {
         }
         // 2) 清单里没看到更新的版本时，再问一次 GitHub Release
         // （Pages/CDN 可能滞后，任何单一来源过期都不能就此下结论「已是最新」）
+        if (repoStr.isBlank()) return if (fromManifest != null) Result.Ok(null) else Result.Fail("更新清单读不到，且没填 GitHub 仓库（用户名/仓库名）")
         val fromApi = checkReleaseApi(repoStr, token)
         if (fromApi is Result.Ok && fromApi.value != null) {
             lastReport = (lastReport + " release:${fromApi.value.version}").trim()

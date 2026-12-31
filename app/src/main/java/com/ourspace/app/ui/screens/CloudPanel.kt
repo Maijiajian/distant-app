@@ -167,7 +167,7 @@ fun CloudPanelDialog(repo: SpaceRepository, onDismiss: () -> Unit) {
                         updateMsg = ""
                         updateInfo = null
                         repo.scope.launch {
-                            when (val r = GitHubCloud.checkLatestRelease(repo.store.ghRepo, repo.store.ghToken)) {
+                            when (val r = GitHubCloud.checkLatestRelease(repo.store.ghRepo.ifBlank { com.ourspace.app.data.SpaceRepository.DEFAULT_GH_REPO }, repo.store.ghToken)) {
                                 is GitHubCloud.Result.Ok -> {
                                     checking = false
                                     if (r.value == null) updateMsg = "✓ 已是最新版本（v${BuildConfig.VERSION_NAME}）"
