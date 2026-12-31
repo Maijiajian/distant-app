@@ -1,8 +1,8 @@
 {
   "version": "1.3.31",
-  "size": 24086268,
+  "size": 24086264,
   "apk": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.31/OurSpace-v1.3.31.apk",
-  "mirror": "https://github.com/Maijiajian/distant-app/releases/download/v1.3.31/OurSpace-v1.3.31.apk",
+  "mirror": "https://maijiajian.github.io/distant-app/release/OurSpace-v1.3.31.apk",
   "page": "https://maijiajian.github.io/distant-app/",
-  "notes": "OurSpace v1.3.31：① 桌面组件 4×2 内容调整——去掉「见面日」，底栏改成「☀️ 我的城市 温度 ｜ TA 的状态（在线/学习中/自定义状态）｜ ☀️ TA 的城市 温度」，天气带 emoji；② 组件头像用你们自己上传的照片；③ 双方手机电量；④ 账号凭证包发布改成「发完回读校验 + 重试」，避免公共节点吞消息导致换手机登录找不到账号"
+  "notes": "OurSpace v1.3.31（自动构建发布 ✅）覆盖安装即可，聊天 / 照片 / 空间数据都会保留"
 }
