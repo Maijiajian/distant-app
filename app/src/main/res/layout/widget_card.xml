@@ -1,23 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<!--
+  桌面小组件（唯一一个）：全部用 weight / gravity 排版，不写死绝对坐标，
+  这样不管是标准 RemoteViews 还是小米桌面那个 Flutter 版渲染器，任何尺寸都不会被拉伸错位。
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
-    android:layout_height="match_parent">
-
-    <ImageView
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:contentDescription="@null"
-        android:scaleType="fitXY"
-        android:src="@drawable/widget_card" />
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_card_bg"
+    android:orientation="vertical"
+    android:paddingLeft="14dp"
+    android:paddingTop="12dp"
+    android:paddingRight="14dp"
+    android:paddingBottom="12dp">
 
     <!-- 顶部：我 · 昵称 / Together / TA · 昵称 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginLeft="16dp"
-        android:layout_marginTop="16dp"
-        android:layout_marginRight="16dp"
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
@@ -28,10 +28,10 @@
             android:background="@drawable/widget_pill"
             android:ellipsize="end"
             android:maxLines="1"
-            android:paddingLeft="9dp"
-            android:paddingTop="4dp"
-            android:paddingRight="9dp"
-            android:paddingBottom="4dp"
+            android:paddingLeft="8dp"
+            android:paddingTop="3dp"
+            android:paddingRight="8dp"
+            android:paddingBottom="3dp"
             android:text="我"
             android:textColor="#EAF1FF"
             android:textSize="11sp" />
@@ -45,7 +45,7 @@
             android:maxLines="1"
             android:text="Together"
             android:textColor="#F3DA9E"
-            android:textSize="13sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
         <TextView
@@ -55,110 +55,110 @@
             android:background="@drawable/widget_pill"
             android:ellipsize="end"
             android:maxLines="1"
-            android:paddingLeft="9dp"
-            android:paddingTop="4dp"
-            android:paddingRight="9dp"
-            android:paddingBottom="4dp"
+            android:paddingLeft="8dp"
+            android:paddingTop="3dp"
+            android:paddingRight="8dp"
+            android:paddingBottom="3dp"
             android:text="TA"
             android:textColor="#EAF1FF"
             android:textSize="11sp" />
     </LinearLayout>
 
-    <!-- 中间：大天数 + 在一起 -->
+    <!-- 中间：左角色 + 大天数 + 右角色 -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="52dp"
-        android:gravity="center_horizontal"
-        android:orientation="vertical">
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <ImageView
+            android:id="@+id/w_me_avatar"
+            android:layout_width="46dp"
+            android:layout_height="46dp"
+            android:contentDescription="@null"
+            android:scaleType="fitCenter"
+            android:src="@drawable/widget_avatar_bunny" />
 
         <LinearLayout
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:gravity="bottom"
-            android:orientation="horizontal">
+            android:layout_weight="1"
+            android:gravity="center_horizontal"
+            android:orientation="vertical">
 
-            <TextView
-                android:id="@+id/w_days"
+            <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:includeFontPadding="false"
-                android:maxLines="1"
-                android:text="0"
-                android:textColor="#E8F1FF"
-                android:textSize="46sp"
-                android:textStyle="bold" />
+                android:gravity="bottom"
+                android:orientation="horizontal">
 
-            <TextView
-                android:id="@+id/w_days_unit"
+                <TextView
+                    android:id="@+id/w_days"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:text="0"
+                    android:textColor="#E8F1FF"
+                    android:textSize="34sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/w_days_unit"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginLeft="4dp"
+                    android:layout_marginBottom="5dp"
+                    android:text="天"
+                    android:textColor="#D6E2FF"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginLeft="5dp"
-                android:layout_marginBottom="8dp"
-                android:text="天"
-                android:textColor="#D6E2FF"
-                android:textSize="16sp"
-                android:textStyle="bold" />
+                android:layout_marginTop="2dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/w_together_sub"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:includeFontPadding="false"
+                    android:text="在一起"
+                    android:textColor="#B9CAFF"
+                    android:textSize="11sp" />
+
+                <ImageView
+                    android:layout_width="11dp"
+                    android:layout_height="11dp"
+                    android:layout_marginLeft="4dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/widget_heart" />
+            </LinearLayout>
         </LinearLayout>
 
-        <LinearLayout
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/w_together_sub"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:includeFontPadding="false"
-                android:text="在一起"
-                android:textColor="#B9CAFF"
-                android:textSize="13sp" />
-
-            <ImageView
-                android:layout_width="13dp"
-                android:layout_height="13dp"
-                android:layout_marginLeft="4dp"
-                android:contentDescription="@null"
-                android:src="@drawable/widget_heart" />
-        </LinearLayout>
+        <ImageView
+            android:id="@+id/w_ta_avatar"
+            android:layout_width="46dp"
+            android:layout_height="46dp"
+            android:contentDescription="@null"
+            android:scaleType="fitCenter"
+            android:src="@drawable/widget_avatar_cat" />
     </LinearLayout>
-
-    <!-- 两个角色：站在左右两颗星球上 -->
-    <ImageView
-        android:id="@+id/w_me_avatar"
-        android:layout_width="64dp"
-        android:layout_height="64dp"
-        android:layout_gravity="top|left"
-        android:layout_marginLeft="39dp"
-        android:layout_marginTop="148dp"
-        android:contentDescription="@null"
-        android:scaleType="fitCenter"
-        android:src="@drawable/avatar_bunny" />
-
-    <ImageView
-        android:id="@+id/w_ta_avatar"
-        android:layout_width="64dp"
-        android:layout_height="64dp"
-        android:layout_gravity="top|left"
-        android:layout_marginLeft="198dp"
-        android:layout_marginTop="148dp"
-        android:contentDescription="@null"
-        android:scaleType="fitCenter"
-        android:src="@drawable/avatar_cat" />
 
     <!-- 底部三栏：我的城市天气 / 距离见面 / TA 城市天气 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_gravity="bottom"
-        android:layout_marginLeft="26dp"
-        android:layout_marginRight="26dp"
-        android:layout_marginBottom="14dp"
+        android:background="@drawable/widget_bar"
         android:baselineAligned="false"
         android:orientation="horizontal"
+        android:paddingTop="5dp"
+        android:paddingBottom="5dp"
         android:weightSum="3">
 
         <LinearLayout
@@ -167,7 +167,9 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:gravity="center_horizontal"
-            android:orientation="vertical">
+            android:orientation="vertical"
+            android:paddingLeft="2dp"
+            android:paddingRight="2dp">
 
             <TextView
                 android:id="@+id/w_me_city"
@@ -177,7 +179,7 @@
                 android:maxLines="1"
                 android:text="我的城市"
                 android:textColor="#DCE8FF"
-                android:textSize="11sp" />
+                android:textSize="10sp" />
 
             <TextView
                 android:id="@+id/w_me_weather"
@@ -186,7 +188,7 @@
                 android:maxLines="1"
                 android:text=""
                 android:textColor="#FFFFFF"
-                android:textSize="17sp"
+                android:textSize="15sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -197,7 +199,7 @@
                 android:maxLines="1"
                 android:text=""
                 android:textColor="#9FB2E0"
-                android:textSize="10sp" />
+                android:textSize="9sp" />
         </LinearLayout>
 
         <LinearLayout
@@ -206,7 +208,9 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:gravity="center_horizontal"
-            android:orientation="vertical">
+            android:orientation="vertical"
+            android:paddingLeft="2dp"
+            android:paddingRight="2dp">
 
             <TextView
                 android:id="@+id/w_meet_label"
@@ -215,7 +219,7 @@
                 android:maxLines="1"
                 android:text="距离见面"
                 android:textColor="#DCE8FF"
-                android:textSize="11sp" />
+                android:textSize="10sp" />
 
             <TextView
                 android:id="@+id/w_meet"
@@ -224,7 +228,7 @@
                 android:maxLines="1"
                 android:text=""
                 android:textColor="#FFD98A"
-                android:textSize="17sp"
+                android:textSize="15sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -235,7 +239,7 @@
                 android:maxLines="1"
                 android:text=""
                 android:textColor="#9FB2E0"
-                android:textSize="10sp" />
+                android:textSize="9sp" />
         </LinearLayout>
 
         <LinearLayout
@@ -244,7 +248,9 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:gravity="center_horizontal"
-            android:orientation="vertical">
+            android:orientation="vertical"
+            android:paddingLeft="2dp"
+            android:paddingRight="2dp">
 
             <TextView
                 android:id="@+id/w_ta_city"
@@ -254,7 +260,7 @@
                 android:maxLines="1"
                 android:text="TA 的城市"
                 android:textColor="#DCE8FF"
-                android:textSize="11sp" />
+                android:textSize="10sp" />
 
             <TextView
                 android:id="@+id/w_ta_weather"
@@ -263,7 +269,7 @@
                 android:maxLines="1"
                 android:text=""
                 android:textColor="#FFFFFF"
-                android:textSize="17sp"
+                android:textSize="15sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -274,7 +280,7 @@
                 android:maxLines="1"
                 android:text=""
                 android:textColor="#9FB2E0"
-                android:textSize="10sp" />
+                android:textSize="9sp" />
         </LinearLayout>
     </LinearLayout>
-</FrameLayout>
+</LinearLayout>

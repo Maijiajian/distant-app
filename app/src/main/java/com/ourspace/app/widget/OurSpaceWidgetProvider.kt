@@ -101,40 +101,59 @@ class OurSpaceWidgetProvider : AppWidgetProvider() {
 
         private fun updateWidget(context: Context, mgr: AppWidgetManager, widgetId: Int) {
             try {
-                val s = WidgetData.snapshot(context)
-                val v = RemoteViews(context.packageName, R.layout.widget_card)
-
-                v.setTextViewText(R.id.w_me_pill, if (s.meName.isBlank() || s.meName == "我") "我" else "我 · ${s.meName}")
-                v.setTextViewText(R.id.w_ta_pill, if (s.taName.isBlank() || s.taName == "TA") "TA" else "TA · ${s.taName}")
-                v.setTextViewText(R.id.w_title, "Together")
-                v.setTextViewText(R.id.w_days, s.daysTogether?.toString() ?: "—")
-                v.setTextViewText(R.id.w_days_unit, "天")
-                v.setTextViewText(R.id.w_together_sub, "在一起")
-                runCatching { v.setImageViewResource(R.id.w_me_avatar, Stickers.resOf(s.meAvatar)) }
-                runCatching { v.setImageViewResource(R.id.w_ta_avatar, Stickers.resOf(s.taAvatar)) }
-
-                v.setTextViewText(R.id.w_me_city, s.meCity.ifBlank { "我的城市" })
-                v.setTextViewText(R.id.w_me_weather, s.myTemp)
-                v.setTextViewText(R.id.w_me_desc, s.myDesc)
-                v.setTextViewText(R.id.w_meet_label, "距离见面")
-                v.setTextViewText(R.id.w_meet, s.nextMeetDays?.let { "$it 天" } ?: "—")
-                v.setTextViewText(R.id.w_mid_sub, s.distanceText)
-                v.setTextViewText(R.id.w_ta_city, s.taCity.ifBlank { s.taName })
-                v.setTextViewText(R.id.w_ta_weather, s.taTemp)
-                v.setTextViewText(R.id.w_ta_desc, s.taDesc)
-
-                val open = PendingIntent.getActivity(
-                    context, 0, Intent(context, MainActivity::class.java),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-                v.setOnClickPendingIntent(R.id.widget_root, open)
-                bindClick(context, v, R.id.w_me_col, TouchKinds.HEADPAT)
-                bindClick(context, v, R.id.w_mid_col, TouchKinds.MISS)
-                bindClick(context, v, R.id.w_ta_col, TouchKinds.HUG)
-
-                mgr.updateAppWidget(widgetId, v)
+                mgr.updateAppWidget(widgetId, buildViews(context))
             } catch (_: Throwable) {
             }
+        }
+
+        /** 把小组件要显示的内容全部填进 RemoteViews（桌面组件和 App 内预览用的是同一份） */
+        fun buildViews(context: Context): RemoteViews {
+            val s = WidgetData.snapshot(context)
+            val v = RemoteViews(context.packageName, R.layout.widget_card)
+
+            v.setTextViewText(R.id.w_me_pill, if (s.meName.isBlank() || s.meName == "我") "我" else "我 · ${s.meName}")
+            v.setTextViewText(R.id.w_ta_pill, if (s.taName.isBlank() || s.taName == "TA") "TA" else "TA · ${s.taName}")
+            v.setTextViewText(R.id.w_title, "Together")
+            v.setTextViewText(R.id.w_days, s.daysTogether?.toString() ?: "—")
+            v.setTextViewText(R.id.w_days_unit, "天")
+            v.setTextViewText(R.id.w_together_sub, "在一起")
+            runCatching { v.setImageViewResource(R.id.w_me_avatar, avatarRes(s.meAvatar)) }
+            runCatching { v.setImageViewResource(R.id.w_ta_avatar, avatarRes(s.taAvatar)) }
+
+            v.setTextViewText(R.id.w_me_city, s.meCity.ifBlank { "我的城市" })
+            v.setTextViewText(R.id.w_me_weather, s.myTemp)
+            v.setTextViewText(R.id.w_me_desc, s.myDesc)
+            v.setTextViewText(R.id.w_meet_label, "距离见面")
+            v.setTextViewText(R.id.w_meet, s.nextMeetDays?.let { "$it 天" } ?: "—")
+            v.setTextViewText(R.id.w_mid_sub, s.distanceText)
+            v.setTextViewText(R.id.w_ta_city, s.taCity.ifBlank { s.taName })
+            v.setTextViewText(R.id.w_ta_weather, s.taTemp)
+            v.setTextViewText(R.id.w_ta_desc, s.taDesc)
+
+            val open = PendingIntent.getActivity(
+                context, 0, Intent(context, MainActivity::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            v.setOnClickPendingIntent(R.id.widget_root, open)
+            bindClick(context, v, R.id.w_me_col, TouchKinds.HEADPAT)
+            bindClick(context, v, R.id.w_mid_col, TouchKinds.MISS)
+            bindClick(context, v, R.id.w_ta_col, TouchKinds.HUG)
+            return v
+        }
+
+        /** App 内预览：直接渲染真正的 RemoteViews，保证「预览 = 桌面」 */
+        fun previewView(context: Context): android.view.View =
+            buildViews(context).apply(context, null)
+
+        /** 小组件专用的小尺寸头像（96px，intrinsic 大约 48dp，就算桌面渲染器不认 scaleType 也不会撑爆） */
+        private fun avatarRes(key: String): Int = when (key) {
+            "bunny" -> R.drawable.widget_avatar_bunny
+            "cat" -> R.drawable.widget_avatar_cat
+            "bear" -> R.drawable.widget_avatar_bear
+            "chick" -> R.drawable.widget_avatar_chick
+            "frog" -> R.drawable.widget_avatar_frog
+            "fox" -> R.drawable.widget_avatar_fox
+            else -> R.drawable.widget_avatar_cat
         }
 
         private fun bindClick(context: Context, v: RemoteViews, viewId: Int, kind: String) {

@@ -5,7 +5,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -36,15 +35,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ourspace.app.R
 import com.ourspace.app.core.Dates
 import com.ourspace.app.data.SpaceRepository
+import com.ourspace.app.ui.components.AvatarView
 import com.ourspace.app.ui.components.AvatarView
 import com.ourspace.app.ui.components.CuteBackground
 import com.ourspace.app.ui.components.CuteButton
@@ -56,7 +54,6 @@ import com.ourspace.app.widget.MiuiWidgetInstaller
 import com.ourspace.app.widget.OurSpaceWidgetProvider
 import com.ourspace.app.widget.TouchKinds
 import com.ourspace.app.widget.WidgetData
-import com.ourspace.app.widget.WidgetSnapshot
 
 /**
  * Widget Center：桌面小组件的管理页（预览 / 内容开关 / 角色 / 添加到桌面 / 自检）。
@@ -82,7 +79,7 @@ fun WidgetCenterScreen(repo: SpaceRepository, onBack: () -> Unit) {
                 Column {
                     Text("预览（真实数据）", color = c.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     Spacer(Modifier.height(8.dp))
-                    WidgetPreviewCard(snap, repo)
+                    WidgetPreviewCard(ctx)
                     Spacer(Modifier.height(8.dp))
                     Text(
                         "桌面上就是这个样子（4×4）。整块点开进入 App；点「我的城市 / 距离见面 / TA 的城市」三栏分别发摸头 / 想你 / 抱抱。",
@@ -254,74 +251,16 @@ fun WidgetCenterScreen(repo: SpaceRepository, onBack: () -> Unit) {
     }
 }
 
-/** 把桌面卡片按真实数据在 App 里画一遍（和 widget_card.xml 同一套版式） */
+/** App 内预览：直接渲染桌面小部件真正的 RemoteViews，所见即所得 */
 @Composable
-private fun WidgetPreviewCard(s: WidgetSnapshot, repo: SpaceRepository) {
+private fun WidgetPreviewCard(ctx: Context) {
     Box(
-        Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(22.dp))
+        Modifier.fillMaxWidth().aspectRatio(1.6f).clip(RoundedCornerShape(20.dp))
     ) {
-        Image(
-            painterResource(R.drawable.widget_card),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
+        androidx.compose.ui.viewinterop.AndroidView(
+            factory = { OurSpaceWidgetProvider.previewView(it) },
             modifier = Modifier.fillMaxSize()
         )
-        Column(Modifier.fillMaxSize().padding(16.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                PillBox(if (s.meName.isBlank() || s.meName == "我") "我" else "我 · ${s.meName}", Modifier.weight(1f, fill = false))
-                Text("Together", color = Color(0xFFF3DA9E), fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                PillBox(if (s.taName.isBlank() || s.taName == "TA") "TA" else "TA · ${s.taName}", Modifier.weight(1f, fill = false))
-            }
-            Spacer(Modifier.height(18.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.Bottom) {
-                Text(s.daysTogether?.toString() ?: "—", color = Color(0xFFE8F1FF), fontSize = 40.sp, fontWeight = FontWeight.Bold)
-                Text("天", color = Color(0xFFD6E2FF), fontSize = 14.sp, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
-            }
-            Text("在一起 ❤", color = Color(0xFFB9CAFF), fontSize = 12.sp, modifier = Modifier.fillMaxWidth(),
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-            Spacer(Modifier.weight(1f))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    AvatarView(repo, s.meAvatar, size = 52.dp)
-                }
-                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    AvatarView(repo, s.taAvatar, size = 52.dp)
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    BottomCell(s.meCity.ifBlank { "我的城市" }, s.myTemp, s.myDesc)
-                }
-                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    BottomCell("距离见面", s.nextMeetDays?.let { "$it 天" } ?: "—", s.distanceText)
-                }
-                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    BottomCell(s.taCity.ifBlank { s.taName }, s.taTemp, s.taDesc)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PillBox(text: String, modifier: Modifier = Modifier) {
-    Box(
-        modifier.clip(RoundedCornerShape(50)).background(Color(0x66101838))
-            .border(1.dp, Color(0x667BD8FF), RoundedCornerShape(50))
-            .padding(horizontal = 9.dp, vertical = 4.dp),
-        contentAlignment = Alignment.Center
-    ) { Text(text, color = Color(0xFFEAF1FF), fontSize = 10.sp, maxLines = 1) }
-}
-
-@Composable
-private fun BottomCell(label: String, value: String, sub: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(label, color = Color(0xFFDCE8FF), fontSize = 9.sp, maxLines = 1)
-        Text(value, color = Color(0xFFFFFFFF), fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-        if (sub.isNotBlank()) Text(sub, color = Color(0xFF9FB2E0), fontSize = 8.sp, maxLines = 1)
     }
 }
 
@@ -367,6 +306,14 @@ private fun widgetDiag(ctx: Context, repo: SpaceRepository): String {
         }
         sb.append("系统支持「一键添加到桌面」：").append(if (pinSupported) "是" else "否").append("\n")
         sb.append("桌面上已添加的 OurSpace 小组件数量：").append(OurSpaceWidgetProvider.count(ctx)).append("\n")
+        runCatching {
+            mgr.getAppWidgetIds(ours).forEach { id ->
+                val o = mgr.getAppWidgetOptions(id)
+                val w = o.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0)
+                val h = o.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
+                if (w > 0 || h > 0) sb.append("  组件实际占位：").append(w).append("×").append(h).append("dp\n")
+            }
+        }
         sb.append("手机：").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)
             .append(" / Android ").append(Build.VERSION.RELEASE).append("\n")
         sb.append("桌面（启动器）：").append(detectLauncher(ctx) ?: "未知").append("\n")
