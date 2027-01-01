@@ -161,6 +161,8 @@ data class FilmRecord(
     val watchedSec: Long = 0,
     val scores: Map<String, Int> = emptyMap(),
     val notes: Map<String, String> = emptyMap(),
+    /** 纪念卡用的那一帧画面（blob id），两边共用同一张，纪念卡才会一致 */
+    val frame: String = "",
     val from: String = "",
     val ts: Long = 0,
     val updatedAt: Long = 0,

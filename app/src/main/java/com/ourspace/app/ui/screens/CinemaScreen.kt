@@ -717,6 +717,15 @@ fun FilmCardPreviewDialog(repo: SpaceRepository, r: FilmRecord, onDismiss: () ->
         note = ""
         // 先把缺的画面补上（有就跳过）
         var frame = repo.filmFrame(r.id)
+        if (frame == null) {
+            // 这一帧可能是对方手机上抓的：等它通过 blob 通道传过来（最多 6 秒）
+            repo.requestBlobIfMissing(repo.frameBlobId(r.id))
+            for (i in 0 until 12) {
+                delay(500)
+                frame = repo.filmFrame(r.id)
+                if (frame != null) break
+            }
+        }
         if (frame == null && r.url.isNotBlank()) {
             val midMs = (r.durationSec * 1000 / 2).coerceAtLeast(2000)
             val grabbed = withContext(Dispatchers.IO) {
@@ -1546,7 +1555,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                                     keyboardActions = KeyboardActions(onSend = {
                                         val t = dmText.trim()
-                                        if (t.isNotEmpty()) { repo.sync.sendRoom("danmaku", t); danmakuList.add(t to System.currentTimeMillis()); showDanmaku = true; dmText = "" }
+                                        if (t.isNotEmpty()) { repo.sendDanmaku(t); danmakuList.add(t to System.currentTimeMillis()); showDanmaku = true; dmText = "" }
                                     }),
                                     modifier = Modifier.fillMaxWidth()
                                 )
@@ -1556,7 +1565,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                                 modifier = Modifier.clip(RoundedCornerShape(50)).background(c.primary)
                                     .clickable {
                                         val t = dmText.trim()
-                                        if (t.isNotEmpty()) { repo.sync.sendRoom("danmaku", t); danmakuList.add(t to System.currentTimeMillis()); showDanmaku = true; dmText = "" }
+                                        if (t.isNotEmpty()) { repo.sendDanmaku(t); danmakuList.add(t to System.currentTimeMillis()); showDanmaku = true; dmText = "" }
                                     }.padding(horizontal = 12.dp, vertical = 6.dp)
                             )
                         }
@@ -1624,7 +1633,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(onSend = {
                             val t = dmText.trim()
-                            if (t.isNotEmpty()) { repo.sync.sendRoom("danmaku", t); danmakuList.add(t to System.currentTimeMillis()); showDanmaku = true; dmText = "" }
+                            if (t.isNotEmpty()) { repo.sendDanmaku(t); danmakuList.add(t to System.currentTimeMillis()); showDanmaku = true; dmText = "" }
                         }),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1636,7 +1645,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                         .background(Brush.horizontalGradient(listOf(c.primary, c.secondary)))
                         .clickable {
                             val t = dmText.trim()
-                            if (t.isNotEmpty()) { repo.sync.sendRoom("danmaku", t); danmakuList.add(t to System.currentTimeMillis()); showDanmaku = true; dmText = "" }
+                            if (t.isNotEmpty()) { repo.sendDanmaku(t); danmakuList.add(t to System.currentTimeMillis()); showDanmaku = true; dmText = "" }
                         }.padding(horizontal = 14.dp, vertical = 7.dp)
                 )
             }
@@ -1650,7 +1659,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                     Text(
                         q, color = c.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1,
                         modifier = Modifier.clip(RoundedCornerShape(50)).background(c.primary.copy(alpha = 0.14f))
-                            .clickable { repo.sync.sendRoom("danmaku", q); danmakuList.add(q to System.currentTimeMillis()); showDanmaku = true }
+                            .clickable { repo.sendDanmaku(q); danmakuList.add(q to System.currentTimeMillis()); showDanmaku = true }
                             .padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
@@ -1808,8 +1817,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                         keyboardActions = KeyboardActions(onSend = {
                             val t = chatText.trim()
                             if (t.isNotEmpty()) {
-                                repo.sendFilmChat(t)
-                                repo.sync.sendRoom("danmaku", t)
+                                repo.sendDanmaku(t)
                                 danmakuList.add(t to System.currentTimeMillis())
                                 showDanmaku = true
                                 chatText = ""
@@ -1822,7 +1830,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                     modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
                         val t = chatText.trim()
                         if (t.isNotEmpty()) {
-                            repo.sync.sendRoom("danmaku", t)
+                            repo.sendDanmaku(t)
                             danmakuList.add(t to System.currentTimeMillis())
                             showDanmaku = true
                             chatText = ""
@@ -1833,8 +1841,7 @@ fun CinemaRoomScreen(repo: SpaceRepository, onExit: () -> Unit) {
                         .clickable {
                             val t = chatText.trim()
                             if (t.isNotEmpty()) {
-                                repo.sendFilmChat(t)
-                                repo.sync.sendRoom("danmaku", t)
+                                repo.sendDanmaku(t)
                                 danmakuList.add(t to System.currentTimeMillis())
                                 showDanmaku = true
                                 chatText = ""

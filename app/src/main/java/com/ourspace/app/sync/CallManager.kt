@@ -16,6 +16,7 @@ import org.webrtc.MediaStream
 import org.webrtc.MediaStreamTrack
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
+import org.webrtc.RendererCommon
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
@@ -26,6 +27,7 @@ import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * 一起看片时的实时视频通话（WebRTC，与网页版互通）。
@@ -70,6 +72,8 @@ class CallManager(private val repo: SpaceRepository) {
     private var remoteRenderer: SurfaceViewRenderer? = null
     private var textureHelper: SurfaceTextureHelper? = null
     private val exec = Executors.newSingleThreadExecutor()
+    private val sched = Executors.newSingleThreadScheduledExecutor()
+    private var statsWatch: java.util.concurrent.ScheduledFuture<*>? = null
     @Volatile private var remoteDescSet = false
     private val pendingIce = ArrayList<JSONObject>()
     @Volatile private var offering = false
@@ -89,9 +93,6 @@ class CallManager(private val repo: SpaceRepository) {
         list.add(PeerConnection.IceServer.builder("stun:stun.miwifi.com:3478").createIceServer())
         // 公共 TURN 中继（openrelay / metered 免费节点），对称 NAT 下靠它把画面中继过去
         listOf(
-            "turn:openrelay.metered.ca:80",
-            "turn:openrelay.metered.ca:443",
-            "turn:openrelay.metered.ca:443?transport=tcp",
             "turn:relay.metered.ca:80",
             "turn:relay.metered.ca:443?transport=tcp"
         ).forEach { url ->
@@ -135,6 +136,17 @@ class CallManager(private val repo: SpaceRepository) {
         localRenderer = v
         if (v != null) runCatching { videoTrack?.addSink(v) }
     }
+
+    /** 远端画面真的渲染出第一帧 → 才算「看到对方了」（比 onTrack 准：onTrack 只代表通道建好了） */
+    private val remoteEvents = object : RendererCommon.RendererEvents {
+        override fun onFirstFrameRendered() {
+            U { it.copy(partnerCam = true, active = true) }
+        }
+
+        override fun onFrameResolutionChanged(width: Int, height: Int, rotation: Int) {}
+    }
+
+    fun remoteRendererEvents(): RendererCommon.RendererEvents = remoteEvents
 
     fun attachRemote(v: SurfaceViewRenderer?) {
         remoteRenderer = v
@@ -238,6 +250,40 @@ class CallManager(private val repo: SpaceRepository) {
                 runCatching { pc?.transceivers?.forEach { it.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV } }
             }
         }
+        startStatsWatch()
+    }
+
+    /**
+     * 远端画面「真的在收帧」才算看到对方：只连上但对方还没开摄像头时，
+     * unify plan 下也会立刻回调 onTrack，以前会直接当成有画面 → 一片黑。
+     */
+    private var noVideoTicks = 0
+
+    private fun startStatsWatch() {
+        if (statsWatch != null) return
+        statsWatch = sched.scheduleWithFixedDelay({
+            val p = pc ?: return@scheduleWithFixedDelay
+            runCatching {
+                p.getStats { report ->
+                    var video = false
+                    var readable = false
+                    try {
+                        report.statsMap.values.forEach { st ->
+                            val m = st.members
+                            val kind = m["kind"] as? String
+                            if (kind != null) readable = true
+                            if (kind == "video" && ((m["framesDecoded"] as? Number)?.toInt() ?: 0) > 0) video = true
+                        }
+                    } catch (_: Throwable) {
+                    }
+                    // 只在确实读到统计时才判断，免得 API 差异把画面判没了
+                    if (readable) {
+                        if (video) noVideoTicks = 0 else noVideoTicks++
+                        if (!video && noVideoTicks >= 3) U { if (it.partnerCam) it.copy(partnerCam = false) else it }
+                    }
+                }
+            }
+        }, 1200, 1200, TimeUnit.MILLISECONDS)
     }
 
     private fun onRemoteTrack(t: MediaStreamTrack) {
@@ -246,7 +292,7 @@ class CallManager(private val repo: SpaceRepository) {
                 val vt = t as? VideoTrack ?: return
                 remoteVideo = vt
                 remoteRenderer?.let { r -> runCatching { vt.addSink(r) } }
-                U { it.copy(partnerCam = true, active = true) }
+                U { it.copy(active = true) }
             }
             "audio" -> {
                 runCatching { t.setEnabled(true) }
@@ -303,15 +349,11 @@ class CallManager(private val repo: SpaceRepository) {
             val kind = runCatching { t.receiver?.track()?.kind() }.getOrNull() ?: return@forEach
             runCatching {
                 if (kind == "video") {
-                    videoTrack?.let { vt ->
-                        t.sender.setTrack(vt, false)
-                        t.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
-                    }
+                    videoTrack?.let { vt -> t.sender.setTrack(vt, false) }
+                    t.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
                 } else if (kind == "audio") {
-                    audioTrack?.let { at ->
-                        t.sender.setTrack(at, false)
-                        t.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
-                    }
+                    audioTrack?.let { at -> t.sender.setTrack(at, false) }
+                    t.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
                 }
             }
         }
@@ -375,8 +417,9 @@ class CallManager(private val repo: SpaceRepository) {
     private fun startOrNegotiate() {
         val p = pc
         if (p != null && remoteDescSet) {
-            // 通道已经协商过了：把新轨贴上去就够了
+            // 通道已经协商过了：贴上新轨之后要再协商一次，不然对方收不到（谁主叫谁重新 offer）
             exec.execute { runCatching { attachLocalTracks(p) } }
+            if (iAmOfferer()) offer() else repo.sync.sendRoom("rtc_need", "", "")
             return
         }
         if (iAmOfferer()) {
@@ -402,10 +445,7 @@ class CallManager(private val repo: SpaceRepository) {
                 p.createOffer(sdp(onCreate = { desc ->
                     setLocal(p, desc) {
                         offering = false
-                        repo.sync.sendRoom(
-                            "rtc_offer",
-                            JSONObject().put("type", "offer").put("sdp", desc.description).toString(), ""
-                        )
+                        sendSdpWhenReady(p, "rtc_offer")
                     }
                 }, onFail = { e ->
                     offering = false
@@ -418,14 +458,34 @@ class CallManager(private val repo: SpaceRepository) {
         }
     }
 
+    /** 等 ICE 候选收集完（最多 2.5 秒）再发 SDP：候选直接写进 SDP，公共节点偶尔吞 rtc_ice 消息也能连上 */
+    private fun sendSdpWhenReady(p: PeerConnection, type: String) {
+        val start = System.currentTimeMillis()
+        fun poll() {
+            if (pc !== p) return
+            val gather = runCatching { p.iceGatheringState() }.getOrNull()
+            val timedOut = System.currentTimeMillis() - start > 2500
+            if (gather != PeerConnection.IceGatheringState.COMPLETE && !timedOut) {
+                runCatching { sched.schedule({ poll() }, 250, TimeUnit.MILLISECONDS) }
+                return
+            }
+            val sdp = runCatching { p.localDescription?.description }.getOrNull() ?: return
+            val obj = JSONObject()
+                .put("type", if (type == "rtc_offer") "offer" else "answer")
+                .put("sdp", sdp)
+            repo.sync.sendRoom(type, obj.toString(), "")
+        }
+        runCatching { sched.schedule({ poll() }, 250, TimeUnit.MILLISECONDS) }
+    }
+
     /** 收到对方的信令 */
     fun onSignal(type: String, from: String, payload: String) {
         if (from == repo.myId) return
         try {
             when (type) {
                 "rtc_need" -> {
-                    // 对方想开画面：我是主叫方 → 我重新 offer
-                    if (iAmOfferer() && (state.value.camOn || state.value.micOn)) {
+                    // 对方想开画面 / 想让我重新协商：我是主叫方 → 我重新 offer（自己没开摄像头也能 offer，通道本来就是收发的）
+                    if (iAmOfferer()) {
                         ensurePc(true)
                         exec.execute { runCatching { attachLocalTracks(pc!!) } }
                         offer()
@@ -440,12 +500,7 @@ class CallManager(private val repo: SpaceRepository) {
                     exec.execute {
                         setRemote(p, SessionDescription(SessionDescription.Type.OFFER, sdpText)) {
                             p.createAnswer(sdp(onCreate = { ans ->
-                                setLocal(p, ans) {
-                                    repo.sync.sendRoom(
-                                        "rtc_answer",
-                                        JSONObject().put("type", "answer").put("sdp", ans.description).toString(), ""
-                                    )
-                                }
+                                setLocal(p, ans) { sendSdpWhenReady(p, "rtc_answer") }
                             }, onFail = { e -> U { it.copy(err = "接听失败：$e") } }), MediaConstraints())
                         }
                     }
@@ -494,6 +549,9 @@ class CallManager(private val repo: SpaceRepository) {
     }
 
     private fun stopLocal() {
+        runCatching { statsWatch?.cancel(false) }
+        statsWatch = null
+        noVideoTicks = 0
         runCatching { capturer?.stopCapture() }
         runCatching { capturer?.dispose() }
         capturer = null
@@ -526,6 +584,7 @@ class CallManager(private val repo: SpaceRepository) {
         factory = null
         runCatching { egl?.release() }
         egl = null
+        runCatching { sched.shutdown() }
         runCatching { exec.shutdown() }
     }
 }

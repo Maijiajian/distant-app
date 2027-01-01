@@ -336,6 +336,35 @@
     if (takeN) out = out.slice(-takeN);
     return out;
   }
+  /** 观影记录：同一场片两边各自打的分 / 留的言按 userId 求并集，整条按 updatedAt 取新会互相覆盖 */
+  function mergeFilms(a, b, tombs) {
+    const map = new Map();
+    (a || []).forEach(x => { if (x && x.id) map.set(x.id, x); });
+    (b || []).forEach(x => {
+      if (!x || !x.id) return;
+      const cur = map.get(x.id);
+      map.set(x.id, cur ? unionFilm(cur, x) : x);
+    });
+    const out = Array.from(map.values()).filter(x => !x.deleted && !((x.updatedAt || 0) <= (tombs['film:' + x.id] || 0)));
+    out.sort((x, y) => (x.ts || 0) - (y.ts || 0));
+    return out.slice(-90);
+  }
+  function unionFilm(x, y) {
+    const base = (y.updatedAt || 0) > (x.updatedAt || 0) ? y : x;
+    const other = base === y ? x : y;
+    const out = Object.assign({}, base);
+    const scores = Object.assign({}, other.scores || {});
+    Object.keys(base.scores || {}).forEach(k => { const v = base.scores[k]; if (v || !(k in scores)) scores[k] = v; });
+    out.scores = scores;
+    const notes = Object.assign({}, other.notes || {});
+    Object.keys(base.notes || {}).forEach(k => { const v = base.notes[k]; if ((v && String(v).trim()) || !(k in notes)) notes[k] = v; });
+    out.notes = notes;
+    out.watchedBoth = !!(x.watchedBoth || y.watchedBoth);
+    out.watchedSec = Math.max(x.watchedSec || 0, y.watchedSec || 0);
+    out.frame = base.frame || other.frame || '';
+    out.updatedAt = Math.max(x.updatedAt || 0, y.updatedAt || 0);
+    return out;
+  }
   function merge(a, b) {
     if (!a) return JSON.parse(JSON.stringify(b));
     if (!b) return JSON.parse(JSON.stringify(a));
@@ -359,7 +388,7 @@
     const roomWinner = (rb.version > ra.version || (rb.version === ra.version && (rb.updatedAt || 0) > (ra.updatedAt || 0))) ? rb : ra;
     const endedBy = Array.from(new Set([].concat(ra.endedBy || [], rb.endedBy || []))).sort();
     out.filmRoom = Object.assign({}, roomWinner, { endedBy });
-    out.filmHistory = mergeLww(a.filmHistory, b.filmHistory, 'film:', tombs, 90, 'ts');
+    out.filmHistory = mergeFilms(a.filmHistory, b.filmHistory, tombs);
     out.quickPrefs = Object.assign({}, a.quickPrefs || {});
     Object.keys(b.quickPrefs || {}).forEach(k => { const c = out.quickPrefs[k]; if (!c || (b.quickPrefs[k].updatedAt || 0) > (c.updatedAt || 0)) out.quickPrefs[k] = b.quickPrefs[k]; });
     out.tombstones = Object.keys(tombs).map(k => ({ key: k, updatedAt: tombs[k] })).sort((x, y) => x.updatedAt - y.updatedAt).slice(-400);

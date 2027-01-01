@@ -4,6 +4,7 @@ import com.ourspace.app.core.Crypto
 import com.ourspace.app.core.Geo
 import com.ourspace.app.core.Topics
 import com.ourspace.app.data.Anniv
+import com.ourspace.app.data.FilmRecord
 import com.ourspace.app.data.FilmRoomState
 import com.ourspace.app.data.Merge
 import com.ourspace.app.data.Msg
@@ -163,6 +164,28 @@ class CoreLogicTest {
         assertTrue(merged.unbound)
         assertEquals(1000, merged.unboundAt)
         assertTrue(Merge.merge(unbound, base()).unbound)
+    }
+
+    @Test
+    fun filmRatingsFromBothSidesSurviveMerge() {
+        // 同一天同一部片：两边各自打分，谁的 updatedAt 新都不能把对方的分盖掉
+        val fromA = base().copy(filmHistory = listOf(FilmRecord(
+            id = "fh_1", title = "一起看的片", date = "2027-01-01", ts = 10, updatedAt = 100,
+            scores = mapOf("A" to 5), notes = mapOf("A" to "超好看"), frame = "frm_fh_1", watchedBoth = true
+        )))
+        val fromB = base().copy(filmHistory = listOf(FilmRecord(
+            id = "fh_1", title = "一起看的片", date = "2027-01-01", ts = 10, updatedAt = 200,
+            scores = mapOf("B" to 3), notes = mapOf("B" to "有点长")
+        )))
+        for (merged in listOf(Merge.merge(fromA, fromB), Merge.merge(fromB, fromA))) {
+            val rec = merged.filmHistory.single()
+            assertEquals(5, rec.scores["A"])
+            assertEquals(3, rec.scores["B"])
+            assertEquals("超好看", rec.notes["A"])
+            assertEquals("有点长", rec.notes["B"])
+            assertEquals("frm_fh_1", rec.frame)
+            assertTrue(rec.watchedBoth)
+        }
     }
 
     @Test

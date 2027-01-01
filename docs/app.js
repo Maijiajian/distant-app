@@ -6,7 +6,7 @@
   'use strict';
   var C = globalThis.OSCore;
   // 网页版版本号：和 Android 包版本同步递增，用来确认自己打开的是不是最新版
-  var APP_VER = '1.3.33';
+  var APP_VER = '1.3.34';
   var $app = document.getElementById('app');
   var $toasts = document.getElementById('toasts');
   var $hearts = document.getElementById('hearts');
@@ -343,13 +343,28 @@
       userId: S.id.userId, nickname: S.id.nickname || '小星', avatar: S.id.avatar || 'bunny',
       birthday: '', city: S.city || '', tz: C.tzId(), signature: S.id.signature || '',
       status: 'online', statusText: '', favColor: '#7BD8FF'
-    }, old, { userId: S.id.userId, updatedAt: Date.now() });
+    }, old, { userId: S.id.userId, updatedAt: old.updatedAt || Date.now() });
   }
   function profileOf(uid) { return (S.state && S.state.profiles && S.state.profiles[uid]) || null; }
   function partnerOf() { return S.space && S.space.partnerId ? profileOf(S.space.partnerId) : null; }
+  /** 合并完 state 后，把本机缓存的「我的昵称 / 头像 / 签名」对齐到合并结果（网页改过名或 App 改过名，两边显示才会一致） */
+  function syncSelfFromState() {
+    try {
+      var me = profileOf(S.id.userId);
+      if (!me) return;
+      var changed = false;
+      if (me.nickname && me.nickname !== S.id.nickname) { S.id.nickname = me.nickname; changed = true; }
+      if (me.avatar && me.avatar !== S.id.avatar) { S.id.avatar = me.avatar; changed = true; }
+      if (me.signature != null && me.signature !== S.id.signature) { S.id.signature = me.signature; changed = true; }
+      if (changed) LS.set('os.id', S.id);
+    } catch (e) { }
+  }
   function nickOf(uid) {
     if (!uid) return 'TA';
-    if (uid === S.id.userId) return S.id.nickname || '我';
+    if (uid === S.id.userId) {
+      var me = profileOf(uid);
+      return (me && me.nickname) || S.id.nickname || '我';
+    }
     var p = profileOf(uid);
     return (p && p.nickname) || 'TA';
   }
@@ -514,6 +529,7 @@
     if (remote.unbound) { await onUnboundByPartner(remote); return; }
     S.state = C.merge(S.state, remote);
     persistState();
+    syncSelfFromState();
     ensureBlobUrls();
     requestMissingBlobs();
     scheduleRender();
@@ -628,9 +644,6 @@
     { urls: 'stun:stun.cloudflare.com:3478' },
     { urls: 'stun:stun.qq.com:3478' },
     { urls: 'stun:stun.miwifi.com:3478' },
-    { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
-    { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
-    { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
     { urls: 'turn:relay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
     { urls: 'turn:relay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
   ];
@@ -676,12 +689,21 @@
       callRenderUi();
     };
     pc.ontrack = function (ev) {
-      var stream = (ev.streams && ev.streams[0]) || new MediaStream([ev.track]);
+      var track = ev.track;
+      var stream = (ev.streams && ev.streams[0]) || CALL.remote || new MediaStream();
+      try {
+        if (!stream.getTracks().some(function (x) { return x.id === track.id; })) stream.addTrack(track);
+      } catch (e) { }
       CALL.remote = stream;
       CALL.active = true;
+      if (track.kind === 'video') {
+        // 对方的视频轨在「收不到画面」时是 muted 的，这时别显示黑屏，显示对方头像更清楚
+        if (CALL.remoteCam !== !track.muted) { CALL.remoteCam = !track.muted; callRenderUi(); }
+        try { track.onunmute = function () { CALL.remoteCam = true; callRenderUi(); }; } catch (e) { }
+        try { track.onmute = function () { CALL.remoteCam = false; callRenderUi(); }; } catch (e) { }
+      }
       callBuildPip();
       if (CALL.videoNode) { try { CALL.videoNode.srcObject = stream; CALL.videoNode.play().catch(function () { }); } catch (e) { } }
-      CALL.remoteCam = stream.getVideoTracks().length > 0;
       callRenderUi();
       scheduleRender();
     };
@@ -716,10 +738,44 @@
       });
     } catch (e) { }
   }
+  /* 收到对方 offer 后，把每条轨都摆成 sendrecv（就算现在还没开摄像头）：这样之后打开摄像头不用再协商，
+     否则 answer 里是 recvonly，后开的画面永远发不出去 */
+  function callForceSendRecv() {
+    var pc = CALL.pc;
+    if (!pc || !pc.getTransceivers) return;
+    try {
+      pc.getTransceivers().forEach(function (t) {
+        var kind = (t.receiver && t.receiver.track && t.receiver.track.kind) || (t.sender && t.sender.track && t.sender.track.kind) || '';
+        if (kind === 'video' || kind === 'audio') {
+          try { t.direction = 'sendrecv'; } catch (e) { }
+        }
+      });
+    } catch (e) { }
+  }
+  /* 等 ICE 候选收集完（最多 2.5 秒）再把 SDP 发出去：公共节点偶尔会吞 rtc_ice 消息，
+     把候选直接写进 SDP 里，少丢几条也能连上 */
+  function callSendSdp(type) {
+    var pc = CALL.pc;
+    if (!pc) return;
+    var t0 = Date.now();
+    (function poll() {
+      if (CALL.pc !== pc) return;
+      var st = pc.iceGatheringState;
+      if (st !== 'complete' && Date.now() - t0 < 2500) { setTimeout(poll, 250); return; }
+      var sdp = (pc.localDescription && pc.localDescription.sdp) || '';
+      if (!sdp) return;
+      sendRoom(type === 'offer' ? 'rtc_offer' : 'rtc_answer', JSON.stringify({ type: type, sdp: sdp }));
+    })();
+  }
   async function callStartOrNegotiate() {
     var pc = CALL.pc;
     if (!pc) return;
-    if (CALL.remoteSet) { callAttachTracks(); return; }
+    if (CALL.remoteSet) {
+      // 已经连过一次（通道协商完了）：新打开的摄像头要再协商一次，否则对方收不到画面
+      callAttachTracks();
+      if (iAmOfferer()) await callRenegotiate(); else sendRoom('rtc_need', '');
+      return;
+    }
     if (iAmOfferer()) { callAttachTracks(); await callRenegotiate(); }
     else sendRoom('rtc_need', '');
   }
@@ -809,7 +865,7 @@
       var offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
       CALL.offering = false;
-      sendRoom('rtc_offer', JSON.stringify({ type: 'offer', sdp: offer.sdp }));
+      callSendSdp('offer');
     } catch (e) {
       CALL.offering = false;
       CALL.err = '通话连接失败：' + (e.message || '');
@@ -823,8 +879,9 @@
     if (!rtcSupported()) return;
     try {
       if (type === 'rtc_need') {
-        if (iAmOfferer() && (CALL.cam || CALL.mic || CALL.active)) {
+        if (iAmOfferer()) {
           callEnsurePc(true);
+          callForceSendRecv();
           callAttachTracks();
           await callRenegotiate();
         }
@@ -838,10 +895,11 @@
         await pc.setRemoteDescription({ type: 'offer', sdp: data && data.sdp });
         CALL.remoteSet = true;
         callFlushIce();
+        callForceSendRecv();
         callAttachTracks();
         var ans = await pc.createAnswer();
         await pc.setLocalDescription(ans);
-        sendRoom('rtc_answer', JSON.stringify({ type: 'answer', sdp: ans.sdp }));
+        callSendSdp('answer');
         callBuildPip();
         callRenderUi();
       } else {
@@ -938,7 +996,7 @@
     if (camBtn) camBtn.className = CALL.cam ? 'on' : '';
     if (micBtn) micBtn.className = CALL.mic ? 'on' : '';
     if (swBtn) swBtn.style.display = CALL.cam ? '' : 'none';
-    var showVideo = !!(CALL.remote && CALL.remote.getVideoTracks && CALL.remote.getVideoTracks().length);
+    var showVideo = !!(CALL.remoteCam && CALL.remote);
     if (ava) ava.style.display = showVideo ? 'none' : '';
     if (v) v.style.display = showVideo ? '' : 'none';
     if (self) self.style.display = CALL.cam ? '' : 'none';
@@ -1535,6 +1593,8 @@
       if (av && av.indexOf('p:') === 0) ask(av.slice(2));
     });
     (S.state.photos || []).forEach(function (p) { ask(p.id); });
+    // 观影纪念卡那一帧：记录里带了 frame 而本地还没有 → 去要一次
+    (S.state.filmHistory || []).filter(function (f) { return f && f.frame; }).slice(-3).forEach(function (f) { ask(f.frame); });
   }
 
   function ensureBlobUrls() {
@@ -1613,7 +1673,7 @@
       savePending();
       S.sentAt[id] = Date.now();
       var me = myProfile();
-      me.avatar = 'p:' + id;
+      me.avatar = 'p:' + id; me.updatedAt = Date.now();
       S.id.avatar = 'p:' + id;
       LS.set('os.id', S.id);
       mutateState(function (s) {
@@ -1731,7 +1791,7 @@
         return Object.assign({}, s, { locations: Object.assign({}, s.locations, { [S.id.userId]: loc }) });
       }, true);
       var me = myProfile();
-      me.city = city || S.city;
+      me.city = city || S.city; me.updatedAt = Date.now();
       mutateState(function (s) {
         return Object.assign({}, s, { profiles: Object.assign({}, s.profiles, { [S.id.userId]: me }) });
       }, false);
@@ -1812,6 +1872,7 @@
     LS.set('os.id', S.id);
     var me = myProfile();
     me.nickname = nick; me.signature = sig; me.avatar = av; me.birthday = val('p-bday') || ''; me.city = val('p-city').trim() || me.city;
+    me.updatedAt = Date.now();
     S.profileAvatarPick = null;
     mutateState(function (s) {
       return Object.assign({}, s, { profiles: Object.assign({}, s.profiles, { [S.id.userId]: me }) });
@@ -1874,7 +1935,7 @@
    * ============================================================ */
   function setStatus(key, text) {
     var me = myProfile();
-    me.status = key; me.statusText = text || '';
+    me.status = key; me.statusText = text || ''; me.updatedAt = Date.now();
     mutateState(function (s) {
       return Object.assign({}, s, { profiles: Object.assign({}, s.profiles, { [S.id.userId]: me }) });
     }, false);
@@ -1929,14 +1990,25 @@
     var text = (val('filmChatInput') || val('filmChatInputFs') || S.filmDraft || '').trim();
     if (!text) return;
     S.filmDraft = '';
-    sendRoom('danmaku', text);
-    S.danmaku.push({ from: S.id.userId, name: nickOf(S.id.userId), text: text, ts: Date.now() });
-    S.danmaku = S.danmaku.slice(-40);
-    renderDanmaku();
+    sendDanmakuText(text);
     var inp = $('filmChatInput') || $('filmChatInputFs');
     if (inp) inp.value = '';
     var chat = $('danChat');
     if (chat) chat.scrollTop = chat.scrollHeight;
+  }
+  /** 发一条弹幕：飘屏 + 写进观影聊天记录（type=film，跟 App 的「边看边聊」同一份，会同步、会留存） */
+  function sendDanmakuText(text) {
+    text = String(text || '').trim();
+    if (!text) return;
+    sendRoom('danmaku', text);
+    S.danmaku.push({ from: S.id.userId, name: nickOf(S.id.userId), text: text, ts: Date.now() });
+    S.danmaku = S.danmaku.slice(-40);
+    mutateState(function (s) {
+      return Object.assign({}, s, {
+        messages: (s.messages || []).concat([{ id: C.genId(), from: S.id.userId, ts: Date.now(), type: 'film', text: text, extra: '' }]).slice(-150)
+      });
+    }, false);
+    renderDanmaku();
   }
   function exportData() {
     try {
@@ -2050,13 +2122,44 @@
       if (url && S.filmFrames[id] !== url) {
         S.filmFrames[id] = url;
         blobPut('filmframe_' + id, url).catch(function () { });
+        shareFilmFrame(id, cv);
       }
     } catch (e) { /* 跨域视频不能截图：忽略，纪念卡会显示占位 */ }
+  }
+  /** 把这一帧也放进 blob 通道（id=frm_<记录id>）并写进记录的 frame 字段：对方手机上用同一张画面生成纪念卡 */
+  function shareFilmFrame(recId, cv) {
+    var bid = 'frm_' + recId;
+    try {
+      cv.toBlob(function (blob) {
+        if (!blob || !blob.arrayBuffer) return;
+        blob.arrayBuffer().then(function (buf) {
+          var bytes = new Uint8Array(buf);
+          blobPut(bid, bytes).catch(function () { });
+          mutateState(function (s) {
+            var list = s.filmHistory || [];
+            if (!list.some(function (x) { return x.id === recId && (x.frame || '') !== bid; })) return s;
+            return Object.assign({}, s, {
+              filmHistory: list.map(function (x) {
+                return x.id === recId ? Object.assign({}, x, { frame: bid, updatedAt: Date.now() }) : x;
+              })
+            });
+          }, false);
+          if (S.pendingBlobs.indexOf(bid) < 0) { S.pendingBlobs.push(bid); savePending(); }
+        }).catch(function () { });
+      }, 'image/jpeg', 0.82);
+    } catch (e) { }
   }
   async function filmFrameOf(recId) {
     if (S.filmFrames[recId]) return S.filmFrames[recId];
     var v = await blobGet('filmframe_' + recId);
     if (typeof v === 'string' && v.indexOf('data:') === 0) { S.filmFrames[recId] = v; return v; }
+    // 这一帧是对方手机上抓的：走 blob 通道同步过来了就用它，两边纪念卡才是同一张
+    var bid = 'frm_' + recId;
+    var b = S.urlCache[bid] || await blobGet(bid);
+    if (b && typeof b !== 'string') {
+      var u = blobUrl(bid, b);
+      if (u) return u;
+    }
     return '';
   }
   /** 老记录没有截图：按链接偷偷抓一帧（服务器不允许跨域就算了，退回占位） */
@@ -2650,10 +2753,11 @@
     }
   }
   function danChatHtml() {
-    if (!S.danmaku.length) return '<div class="sysmsg">还没有人说话，来发第一条弹幕吧～</div>';
-    return S.danmaku.slice(-40).map(function (d) {
-      var me = d.from === S.id.userId;
-      return '<div class="bub ' + (me ? 'me' : 'ta') + '">' + esc(d.text) + '<div class="tm">' + esc(me ? '我' : d.name) + ' · ' + C.fmtDateTime(d.ts) + '</div></div>';
+    var msgs = ((S.state && S.state.messages) || []).filter(function (m) { return m && m.type === 'film'; }).slice(-40);
+    if (!msgs.length) return '<div class="sysmsg">还没有人说话，来发第一条弹幕吧～</div>';
+    return msgs.map(function (m) {
+      var me = m.from === S.id.userId;
+      return '<div class="bub ' + (me ? 'me' : 'ta') + '">' + esc(m.text) + '<div class="tm">' + esc(me ? '我' : nickOf(m.from)) + ' · ' + C.fmtDateTime(m.ts) + '</div></div>';
     }).join('');
   }
   function toggleCtrl() {
@@ -3001,7 +3105,7 @@
     var cks = (st.checkins || []).filter(function (c) { return c.date === today; });
     var iChecked = cks.some(function (c) { return c.userId === S.id.userId; });
     var pChecked = cks.some(function (c) { return c.userId === pid; });
-    var msgs = (st.messages || []).slice(-3);
+    var msgs = (st.messages || []).filter(function (m) { return m && m.type !== 'film'; }).slice(-3);
     var myHour = C.hourInZone(myTz), pHour = ptz ? C.hourInZone(ptz) : 12;
     var myNight = myHour < 6 || myHour >= 22, pNight = pHour < 6 || pHour >= 22;
     var h = '';
@@ -3674,7 +3778,7 @@
 
   function chatHtml() {
     var name = nickOf(S.space.partnerId);
-    var msgs = S.state.messages || [];
+    var msgs = (S.state.messages || []).filter(function (m) { return m && m.type !== 'film'; });
     return '<div class="topbar">' +
       '<button class="round-btn" data-act="close-chat">←</button>' +
       '<div class="grow"><div class="title" style="font-size:17px">' + esc(name) + '</div>' +
@@ -3893,10 +3997,7 @@
         var q = String(arg || '').trim();
         if (!q) break;
         S.filmDraft = '';
-        sendRoom('danmaku', q);
-        S.danmaku.push({ from: S.id.userId, name: nickOf(S.id.userId), text: q, ts: Date.now() });
-        S.danmaku = S.danmaku.slice(-40);
-        renderDanmaku();
+        sendDanmakuText(q);
         break;
       }
       case 'film-start-url': filmStartUrl(); break;

@@ -94,9 +94,9 @@ fun CallOverlay(repo: SpaceRepository) {
                         .background(Color(0xFF141A40)),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (st.partnerCam) {
-                        RemoteRenderer(repo, Modifier.fillMaxSize())
-                    } else {
+                    // 一直挂着渲染器（收到第一帧就会回调），没画面时上面盖一层 TA 的头像
+                    RemoteRenderer(repo, Modifier.fillMaxSize())
+                    if (!st.partnerCam) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             AvatarView(repo, partner?.avatar ?: "cat", size = 52.dp, ring = c.secondary)
                             Spacer(Modifier.height(4.dp))
@@ -170,7 +170,7 @@ private fun RemoteRenderer(repo: SpaceRepository, modifier: Modifier = Modifier)
     AndroidView(
         factory = { ctx ->
             SurfaceViewRenderer(ctx).apply {
-                init(repo.call.eglContext(), null)
+                init(repo.call.eglContext(), repo.call.remoteRendererEvents())
                 setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL, RendererCommon.ScalingType.SCALE_ASPECT_FILL)
                 setEnableHardwareScaler(true)
                 repo.call.attachRemote(this)

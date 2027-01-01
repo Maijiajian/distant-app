@@ -62,7 +62,7 @@ object Merge {
             endedBy = (a.filmRoom.endedBy + b.filmRoom.endedBy).distinct().sorted()
         )
 
-        val filmHistory = mergeLww(a.filmHistory, b.filmHistory, "film:", tombMap, { it.id }, { it.updatedAt }, { it.deleted })
+        val filmHistory = mergeFilms(a.filmHistory, b.filmHistory, tombMap)
             .sortedBy { it.ts }.takeLast(MAX_FILMS)
 
         val quickPrefs = HashMap(a.quickPrefs)
@@ -92,6 +92,46 @@ object Merge {
             unbound = unbound,
             unboundAt = unboundAt,
             leftUsers = leftUsers
+        )
+    }
+
+    /**
+     * 观影记录合并：同一场片两边各自打的分 / 留的言按 userId 求并集，
+     * 不能整条按 updatedAt 取新——那样后打分的一方会把对方的分盖掉（两边看到的评分就不一样了）。
+     */
+    private fun mergeFilms(
+        a: List<FilmRecord>,
+        b: List<FilmRecord>,
+        tombstones: Map<String, Long>
+    ): List<FilmRecord> {
+        val map = LinkedHashMap<String, FilmRecord>()
+        a.forEach { map[it.id] = it }
+        b.forEach { item ->
+            val cur = map[item.id]
+            map[item.id] = if (cur == null) item else unionFilm(cur, item)
+        }
+        return map.values.filter { item ->
+            val tombTs = tombstones["film:" + item.id]
+            !item.deleted && (tombTs == null || item.updatedAt > tombTs)
+        }
+    }
+
+    private fun unionFilm(x: FilmRecord, y: FilmRecord): FilmRecord {
+        val base = if (y.updatedAt > x.updatedAt) y else x
+        val other = if (base === y) x else y
+        val scores = LinkedHashMap<String, Int>()
+        other.scores.forEach { (k, v) -> scores[k] = v }
+        base.scores.forEach { (k, v) -> if (v != 0 || !scores.containsKey(k)) scores[k] = v }
+        val notes = LinkedHashMap<String, String>()
+        other.notes.forEach { (k, v) -> notes[k] = v }
+        base.notes.forEach { (k, v) -> if (v.isNotBlank() || !notes.containsKey(k)) notes[k] = v }
+        return base.copy(
+            scores = scores,
+            notes = notes,
+            watchedBoth = x.watchedBoth || y.watchedBoth,
+            watchedSec = maxOf(x.watchedSec, y.watchedSec),
+            frame = base.frame.ifBlank { other.frame },
+            updatedAt = maxOf(x.updatedAt, y.updatedAt)
         )
     }
 

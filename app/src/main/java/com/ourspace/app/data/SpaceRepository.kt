@@ -698,6 +698,11 @@ class SpaceRepository(app: Application) {
         }
         val local = _state.value
         val merged = Merge.merge(local, remote)
+        // 合并完把自己的本地副本对齐到合并结果：另一边（网页 / 换机）改过昵称头像，这里显示的才是同一个名字
+        merged.profiles[myId]?.let { me ->
+            if (me.nickname.isNotBlank() && me.nickname != store.nickname) store.nickname = me.nickname
+            if (me.signature != store.signature) store.signature = me.signature
+        }
         if (merged != local) {
             val oldMax = local.messages.filter { it.from != myId }.maxOfOrNull { it.ts } ?: 0L
             _state.value = merged
@@ -799,6 +804,10 @@ class SpaceRepository(app: Application) {
         if (pAv != null && pAv.startsWith("p:")) requestBlobIfMissing(pAv.removePrefix("p:"))
         st.photos.filter { it.from != myId && !it.deleted }.takeLast(12).forEach { p ->
             if (!blobFile(p.id).exists()) requestBlobIfMissing(p.id)
+        }
+        // 观影纪念卡的那一帧：记录里带了 frame（对方抓到的画面）而本地还没有 → 去要一次
+        st.filmHistory.filter { it.frame.isNotBlank() && !blobFile(it.frame).exists() }.takeLast(3).forEach { f ->
+            requestBlobIfMissing(f.frame)
         }
     }
 
@@ -1268,6 +1277,17 @@ class SpaceRepository(app: Application) {
         }
     }
 
+    /**
+     * 发弹幕：一边飘上屏（房间短消息，不走历史），一边写进观影聊天记录里（type=film），
+     * 这样「边看边聊」里能看到以前发过的弹幕，两台手机看到的也是同一份历史。
+     */
+    fun sendDanmaku(text: String) {
+        val t = text.trim()
+        if (t.isEmpty()) return
+        sync.sendRoom("danmaku", t)
+        sendFilmChat(t)
+    }
+
     fun addFilmRecord(title: String, url: String, durationSec: Long): String {
         val now = System.currentTimeMillis()
         val id = Crypto.genId()
@@ -1321,29 +1341,53 @@ class SpaceRepository(app: Application) {
         return id
     }
 
-    /** 观影纪念卡里用的「视频画面」截图：跟着观影记录 id 存在本地（不上传，只用于生成纪念卡） */
+    /** 观影纪念卡里用的「视频画面」截图（本地缓存目录） */
     private val filmFramesDir = File(spaceDir, "filmframes").apply { mkdirs() }
 
     fun filmFrameFile(recordId: String): File = File(filmFramesDir, "$recordId.jpg")
+
+    /** 纪念卡画面在 blob 通道里的 id：跟着观影记录 id，走照片同一条通道同步，两边看到的是同一帧 */
+    fun frameBlobId(recordId: String): String = "frm_$recordId"
 
     fun saveFilmFrame(recordId: String, bmp: android.graphics.Bitmap): Boolean {
         if (recordId.isEmpty()) return false
         return try {
             filmFramesDir.mkdirs()
             filmFrameFile(recordId).outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, it) }
+            val id = frameBlobId(recordId)
+            val shared = blobFile(id)
+            shared.parentFile?.mkdirs()
+            shared.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, it) }
+            enqueueBlobSend(id)
+            markFilmFrame(recordId, id)
             true
         } catch (e: Exception) {
             false
         }
     }
 
-    fun filmFrame(recordId: String): android.graphics.Bitmap? {
-        return try {
-            val f = filmFrameFile(recordId)
-            if (f.exists() && f.length() > 0) android.graphics.BitmapFactory.decodeFile(f.absolutePath) else null
-        } catch (e: Exception) {
-            null
+    /** 把「这次观影的封面帧」写进记录，对方看到 frame 字段后就会来要这一帧 */
+    private fun markFilmFrame(recordId: String, blobId: String) {
+        updateState { s ->
+            if (s.filmHistory.none { it.id == recordId && it.frame != blobId }) return@updateState s
+            s.copy(filmHistory = s.filmHistory.map {
+                if (it.id == recordId) it.copy(frame = blobId, updatedAt = System.currentTimeMillis()) else it
+            })
         }
+    }
+
+    fun filmFrame(recordId: String): android.graphics.Bitmap? {
+        if (recordId.isEmpty()) return null
+        for (f in listOf(filmFrameFile(recordId), blobFile(frameBlobId(recordId)))) {
+            try {
+                if (f.exists() && f.length() > 0) {
+                    android.graphics.BitmapFactory.decodeFile(f.absolutePath)?.let { return it }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        requestBlobIfMissing(frameBlobId(recordId))
+        return null
     }
 
     fun rateFilm(id: String, score: Int? = null, note: String? = null) {
